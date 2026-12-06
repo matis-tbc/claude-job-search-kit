@@ -48,6 +48,8 @@ Outcomes: `replied`, `meeting`, a screen (company status `interviewing`), or `do
 | Connection still pending | withdraw it | 14 (`pending-withdraw`) |
 | Nothing after all touches | last polite touch | 24 after the first touch (`second-touch`) |
 | No reply and no touch since | mark dormant: `cc.py stale`, then `--apply` after the user agrees | 21 days after the last touch (`DORMANT_DAYS`) |
+| They replied (`--replied-via` or `--outreach replied`) | answer right away; if no call is booked by then, nudge once in the thread. Never moves a later date earlier | 7 (`replied`) |
+| Meeting booked (`--outreach meeting`) | prep, then the thank-you the same day (`--event interview`) | keeps the date already set |
 
 Order matters: touch first, then apply, so the email can say both. If the role is already applied for,
 send the note the same day (`cc.py loop` flags this `NOTE FIRST`).
@@ -91,7 +93,11 @@ send the note the same day (`cc.py loop` flags this `NOTE FIRST`).
    touch 7 days out).
 8. **Replies.** Search the inbox (`from:<company domain> newer_than:14d`) and LinkedIn messages each
    session. Log every reply with `--replied-via email|linkedin|text|phone`; accepted connection
-   requests with `--accepted`. Reply to a reply in one or two short lines (`writing-rules.md`).
+   requests with `--accepted`. Reply to a reply in one or two short lines (`writing-rules.md`), right away.
+   Logging a reply sets `next_touch` 7 days out (`replied`): the day to check a call got booked, not the
+   day to answer. It never moves a later date earlier. If they named a date, pass it with `--next-touch
+   YYYY-MM-DD` instead. A booked call is `--outreach meeting`; after it, `--event interview` sets the
+   thank-you for the same day.
 9. **Measure every week.** `cc.py metrics`, and `cc.py metrics --since <batch date>` per batch. Write
    one line of what to change into the next batch note, and change one thing at a time (tag it with a new
    `--variant`). Every week or two, `cc.py stale` lists people to mark dormant.
@@ -101,18 +107,23 @@ send the note the same day (`cc.py loop` flags this `NOTE FIRST`).
 Write it like a text (`writing-rules.md`): 2 to 4 short lines, about 50 to 120 words (`cc.py check --kind
 email` warns above 120 and stops at 160). No attachment and no links: the resume is already in with the
 application, so send it only if they ask. Subject: a short phrase about their thing, different for each
-person in the batch.
+person in the batch, and not the same first word on most of them.
 
-The parts, in whatever order reads naturally:
+The parts, in this order:
 
 - One short line saying the user applied and sent a note on LinkedIn, in their own words. Not the same
   sentence in every email of the batch: `cc.py check --batch` flags a shared line.
-- One take of the user's own on something real the company did. Not the LinkedIn note restated.
-- One proof from the Fact Sheet that maps to the role, said out loud.
-- The ask, last: "Would you have 10 min to tell me <what the role owns first | how the team hires>?"
+- **Hook and bridge, on one line:** one real, dated thing the company did, named exactly (not the LinkedIn
+  note restated), then one proof from a real Fact Sheet row that connects to it, said out loud. If no
+  proof connects, the line is just the hook.
+- **Who and why** in half a line: "I graduate from State in May with CS and Econ and want to work on
+  utility deals."
+- **The ask**, last: "Would you have 10 min to tell me <what the role owns first | how the team hires>?"
 
-A worked example is in `openers.md`. No hedges, no list of facts about their own company, and no offers
-to work for less or for equity in writing (save that for a call, if ever).
+That is four short lines, inside the 2 to 4 the rules allow.
+
+A worked example is in `openers.md`. No hedges, no verdict on their company, no list of facts about their
+own company, and no offers to work for less or for equity in writing (save that for a call, if ever).
 
 ## What gets measured (`cc.py metrics`)
 

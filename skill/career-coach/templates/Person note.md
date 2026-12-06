@@ -31,13 +31,13 @@ This is the format `cc.py upsert-person` writes. You never need to copy it by ha
 ### Opener drafts (2026-11-01, phase: relationship)
 Hook: opened a second test site (2026-10-20, https://example.com/news/test-site)
 
-**LinkedIn connection note** (150 chars):
+**LinkedIn connection note** (190 chars):
 
-> Hi Jordan, saw Acme is field testing at the second site before the plant is done. Bold call. Would you have 10 min to tell me how your ops team hires?
+> Hi Jordan, Acme's second test site opened in October, before the plant is done. I'm a State CS and Econ senior looking at ops roles. Would you have 10 min to tell me how your ops team hires?
 
-**LinkedIn message** (65 words):
+**LinkedIn message** (58 words):
 
-> Hi Jordan, thanks for connecting. Testing at the second site before the plant is done is the fast way to find what breaks. I finish at State University in May and want to do ops at a hardware startup. I ran sponsorships for my school's robotics club. Would you have 10 min to tell me how your ops team splits time between the two sites?
+> Hi Jordan, saw the second test site is up and running. I made a tracking tool in my ops internship, and 150 people used it daily. I'm a State CS and Econ senior looking at ops roles at hardware startups. Would you have 10 min to tell me how your team keeps track of work across both sites?
 <!-- /cc:career -->
 
 ## Notes

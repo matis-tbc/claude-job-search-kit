@@ -49,14 +49,22 @@ Read 3 of the sent emails as the recipient, who gets about 20 AI-written message
 a phone. Then check each against `writing-rules.md`:
 
 - [ ] **50 to 120 words**, a body of 2 to 4 short lines.
-- [ ] **The first line is their thing, in the user's own take.** Not "My name is", not "I hope this finds
-  you well", not a summary of their own press release.
+- [ ] **The first line is their thing (the hook):** one real, dated thing they did, named exactly. Not "My
+  name is", not "I hope this finds you well", not a summary of their own press release.
+- [ ] **No verdict on their company** ("Bold call", "My bet is", "the right call"). A take comes from the
+  user's own experience, or there is none.
 - [ ] **Written like a text:** short sentences, at most one comma each, normal capitals, no hedges, no
   old template frames.
-- [ ] **One proof**, said the way the user would say it out loud.
-- [ ] **One ask, last:** "Would you have 10 min to <tell me X>?"
-- [ ] **Subject:** a short phrase about their thing.
-- [ ] **Its own angle.** If two emails share an opening or a line, the whole wave reads as a template.
+- [ ] **One bridge:** one proof from a real Fact Sheet row that connects to the hook, said the way the
+  user would say it out loud. If no proof connects, leave it out. A proof that has nothing to do with the
+  hook reads as a pasted line.
+- [ ] **Who and why in half a line:** "I'm a State CS and Econ senior looking at ops roles at hardware
+  startups." A stranger should know in two lines who this is, why them and what they want.
+- [ ] **One ask, last:** "Would you have 10 min to <tell me X>?", or on a cold email, one question about
+  their thing that can be answered in a sentence. No time or meeting request in that question, nothing about
+  the user's fit, and no job ask before the application phase.
+- [ ] **Subject:** a short phrase about their thing, and not the same first word on most of the wave.
+- [ ] **Its own angle.** If two emails share an opening, a line or an ask, the whole wave reads as a template.
 
 Run `cc.py check --kind email` on each, `cc.py check --batch` on the wave, then the review in SKILL.md
 ("Review before handing over"). Rewrite the template before sending another email.
@@ -124,21 +132,25 @@ What is wrong, in checklist order:
 2. **Targeting:** no reason this went to Jordan this month. The second test site is not mentioned.
 3. **Message:** over 120 words. The subject and the first two lines are about Alex. "I hope this message
    finds you well", "came across", "passionate" and "I believe" are stock lines or hedges. The proof is a
-   resume bullet with 3 commas in one sentence. "Would love to connect" and "open to a quick call
-   sometime" are weak asks. Nothing in it is specific to Acme.
+   resume bullet with 3 commas in one sentence, and it has nothing to do with Acme. Who Alex is takes two
+   paragraphs, not half a line. "Would love to connect" and "open to a quick call sometime" are weak asks.
+   Nothing in it is specific to Acme.
 4. **Follow-up and measurement:** none planned and nothing tagged, so the next wave would repeat it.
 
-After: about 60 words, no links, no attachment.
+After: about 60 words, no links, no attachment. The hook is the second site, the bridge is the one proof
+that connects to it (a tracking tool), then who Alex is and why in half a line, then the ask.
 
-> Subject: Your second test site
+> Subject: Two test sites
 >
 > Hi Jordan,
 >
-> Saw Acme is running field tests at the second site before the plant is done. Testing first is the fast way to find what breaks.
+> Saw Acme started field tests at the second site in October.
 >
-> I ran sponsorships for my school's robotics club and kept our build weekends on schedule.
+> My ops internship had me build a tracking tool. It ended up with 150 daily users.
 >
-> Would you have 10 min to tell me how your ops team splits time between the two sites?
+> I'm a State CS and Econ senior looking at ops roles at hardware startups.
+>
+> Would you have 10 min to tell me how your team tracks work across the two sites?
 
 The bump, 4 business days later in the same thread:
 

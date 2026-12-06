@@ -20,24 +20,24 @@ Skipped (reason): <company, role: transcript required / asks 3+ years / start da
 
 ## Follow-up emails (drafts)
 
-Each email gets its own subject, opening and question. No attachment and no links: the resume is already in with the application. Rules: `references/writing-rules.md`. Template: `references/apply-loop.md`.
+Each email gets its own subject, opening and question, and the subjects do not all start with the same word. No attachment and no links: the resume is already in with the application. Rules: `references/writing-rules.md`. Template: `references/apply-loop.md`.
 
 ### 1. Jordan Sample, Acme Robotics
 **Subject:** <a short phrase about their thing, not about you>
 
 Hi Jordan,
 <one short line, in your own words: you sent a note on LinkedIn and applied for the Business Operations Associate role>
-<your take on one real thing they did, in one plain sentence (Claude asks you for it)>
-<one proof, said out loud>
+<hook and bridge on one line: one real, dated thing they did, then one Fact Sheet proof that connects to it (none connects: the hook alone)>
+<who and why in half a line: "I'm a State CS and Econ senior looking at ops roles">
 Would you have 10 min to tell me <what the role owns first>?
 
 ## Review (before handing over)
 
-`cc.py check --kind email` on each draft, then `cc.py check --batch` on this batch. Then score each draft as a recipient who gets 20 AI-written messages a day (SKILL.md, "Review before handing over"). Hand over only 7/7. `cc.py check --batch` can read this note directly: it takes each `### N. Name` section as one draft.
+`cc.py check --kind email` on each draft, then `cc.py check --batch` on this batch. Then score each draft as a recipient who gets 20 AI-written messages a day (SKILL.md, "Review before handing over"). Hand over only 8/8. `cc.py check --batch` can read this note directly: it takes each `### N. Name` section as one draft.
 
-| # | Person | Specific | Their take | One proof | One ask | Reads like a text | Length | Claims sourced | Score |
-|---|---|---|---|---|---|---|---|---|---|
-| 1 | [[Jordan Sample]] | yes | yes | yes | yes | yes | yes | yes | 7/7 |
+| # | Person | Specific | Take is theirs | Proof connects | One ask | Reads like a text | Length | Claims sourced | Who, why, what | Score |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | [[Jordan Sample]] | yes | yes (no take) | yes | yes | yes | yes | yes | yes | 8/8 |
 
 Batch check: <ok, or what was shared and how it was fixed>.
 

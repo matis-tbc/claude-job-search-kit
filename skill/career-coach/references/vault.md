@@ -78,7 +78,11 @@ Apply Loop flags on `mark --person X` (`apply-loop.md`): `--channel note|inmail|
 round), `--accepted` (`accepted_on`, `next_touch` the next day for the message), `--email drafted|sent`
 (`email_drafted`, `email_on`; `sent` also sets `last_contact` and `next_touch` 7 days out, and on a person
 not yet contacted it counts as the first touch: `outreach: sent`, `channel: email`), `--replied-via
-linkedin|email|text|phone` (`replied_via`, `replied_on` if empty, and `outreach: replied`), `--proof <tag>`
+linkedin|email|text|phone` (`replied_via`, `replied_on` if empty, `outreach: replied`, and `next_touch` 7
+days out from the `replied` row, the day to check a call got booked, but never earlier than a date already
+there; `--outreach replied` does the same, `--outreach meeting` keeps the date, and `--next-touch` wins;
+for someone who replied, `due` and `loop` read a `next_touch` before `replied_on`, or the spent cold
+nudge, as 7 days after the reply), `--proof <tag>`
 (a `[[proofs]]` tag from the config; otherwise `metrics` infers it from the draft matching the channel) and
 `--tier 1|2|3` and `--variant <tag>` (which version of the message went out; `metrics` groups by it). The
 variant belongs to the first-touch send of a round: a later mark keeps it, and a new round clears it.

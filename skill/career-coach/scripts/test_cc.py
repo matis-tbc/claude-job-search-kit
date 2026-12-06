@@ -210,11 +210,11 @@ class CCTest(unittest.TestCase):
         self.assertEqual(self.run_cc("check", "--kind", "note", stdin=note, config=cfg).returncode, 0)
 
     def test_check_unknown_number_warns_and_allow(self):
-        r = self.run_cc("check", stdin="Congrats on the $140M raise.")
+        r = self.run_cc("check", stdin="Saw the $140M raise.")
         self.assertEqual(r.returncode, 0)
-        self.assertIn("WARN", r.stdout)
+        self.assertIn("'$140M' is not on the Fact Sheet", r.stdout)
         r = self.run_cc("check", "--allow", "$140M",
-                        stdin="Congrats on the $140M raise. Would you have 10 min to tell me how hiring changes now?")
+                        stdin="Saw the $140M raise. Would you have 10 min to tell me how hiring changes now?")
         self.assertEqual(r.stdout.strip().splitlines()[-1], "ok", r.stdout)
 
     def test_check_strict_makes_unknown_numbers_errors(self):
@@ -433,10 +433,13 @@ class CCTest(unittest.TestCase):
         write_config(cfg, self.v)
         text = open(cfg).read().replace("premium = false", "premium = true")
         open(cfg, "w").write(text)
-        short = "Hi Sam, the new test site is a smart move. Would you have 10 min to tell me how your team hires?"
+        short = "Hi Sam, saw the new test site. Would you have 10 min to tell me how your team hires?"
         out = self.run_cc("check", "--kind", "note", stdin=short, config=cfg).stdout
         self.assertNotIn("aim for", out)  # limits are ceilings, not targets: a short note is fine
         self.assertEqual(out.strip().splitlines()[-1], "ok", out)
+        out = self.run_cc("check", "--kind", "note", stdin=short.replace("site.", "site, a smart move."),
+                          config=cfg).stdout
+        self.assertIn("verdict on their company 'smart move'", out)  # Claude's verdict on their company
         out = self.run_cc("check", "--kind", "note", stdin="Hi Sam, open to connecting.", config=cfg).stdout
         self.assertIn("does not end on a question", out)
         out = self.run_cc("check", stdin="Hi Sam, it seems like the new site is big. Would you have 10 minutes?").stdout
@@ -833,8 +836,8 @@ Would you have 10 min to tell me how Globex hires new grads?
 === Riley Chen, Initech Freight
 Subject: Your Chicago depot
 Hey Riley,
-Moving freight scheduling in house is a bold call. Most teams your size buy a tool for that.
-I built the scheduling sheet my club still uses for build weekends.
+Saw Initech moved freight scheduling in house last month.
+I built the scheduling sheet my club still uses for build weekends. I'm a State CS senior looking at logistics ops.
 Would you have 10 min to tell me what broke first when you switched?
 """
 
@@ -898,7 +901,7 @@ Would you have 10 min to tell me what broke first when you switched?
         minimum = {"references/openers.md": 5, "references/writing-rules.md": 0,
                    "references/cold-email-diagnosis.md": 2, "references/apply-loop.md": 0,
                    "templates/Person note.md": 2, "templates/Apply Loop Batch.md": 0}
-        voice = ("old template frame", "weak ask", "hedge", "commas in one sentence", "-word sentence",
+        voice = ("old template frame", "verdict", "weak ask", "hedge", "commas in one sentence", "-word sentence",
                  "colon setup", "all lowercase", "stock phrase", "opens with who sent you", "subject is",
                  "does not end on a question", "no-name greeting", "link in a first", "attachment mention")
         for rel, least in minimum.items():
@@ -937,7 +940,8 @@ Would you have 10 min to tell me what broke first when you switched?
         self.person("Cold Person")
         self.person("Warm Person")
         self.run_cc("mark", "--person", "Cold Person", "--outreach", "sent", "--date", "2026-10-20")
-        self.run_cc("mark", "--person", "Warm Person", "--outreach", "replied", "--next-touch", "2026-10-30")
+        self.run_cc("mark", "--person", "Warm Person", "--outreach", "replied", "--next-touch", "2026-10-30",
+                    "--date", "2026-10-25")
         out = self.run_cc("due", today="2026-11-20").stdout
         self.assertIn("Warm Person", out)
         self.assertIn("Live Co", out)
@@ -956,7 +960,8 @@ Would you have 10 min to tell me what broke first when you switched?
         self.run_cc("mark", "--company", "Live Co", "--status", "interviewing", "--next-date", "2026-11-19",
                     "--next-action", "Prep round 2")
         self.person("Warm Person")
-        self.run_cc("mark", "--person", "Warm Person", "--outreach", "replied", "--next-touch", "2026-11-18")
+        self.run_cc("mark", "--person", "Warm Person", "--outreach", "replied", "--next-touch", "2026-11-18",
+                    "--date", "2026-11-11")
         r = self.run_cc("brief", today="2026-11-20")
         self.assertEqual(r.returncode, 0, r.stderr)
         out = r.stdout
@@ -1134,7 +1139,7 @@ Would you have 10 min to tell me what broke first when you switched?
         self.assert_only_lines_changed(before, open(path, "rb").read().decode(),
                                        {"updated: 2026-10-01", "outreach: sent", "last_contact: 2026-10-01"},
                                        {"updated: 2026-12-02", "outreach: replied", "last_contact: 2026-12-02",
-                                        "replied_via: email", "replied_on: 2026-12-02"})
+                                        "replied_via: email", "replied_on: 2026-12-02", "next_touch: 2026-12-09"})
 
     def test_frontmatter_editor_unit(self):
         cc = load_cc()
@@ -1760,6 +1765,316 @@ Would you have 10 min to tell me what broke first when you switched?
         self.assertIsNone(cc.edit_frontmatter("---\ntags: [a, b]\n---\n", {"tags": "x"}))
         self.assertIsNone(cc.edit_frontmatter("---\ntags:\n# my tags\n  - a\n---\n", {"tags": "x"}))
         self.assertIsNotNone(cc.edit_frontmatter("---\nok: 1\n# note\nother: 2\n---\n", {"ok": 3}))
+
+    # ---------------------------------------------------------------- Dec 6 fixes: message shape, asks, replies
+    GENERIC = """=== A
+Subject: Your soft gripper launch
+Hi Avery,
+Kestrel's soft gripper launch caught my eye. Fingers over suction is a smart bet for produce. Huge milestone for the team.
+I led suspension design for my Formula SAE team.
+Would you have 10 min to tell me how your team approaches grip testing?
+=== B
+Subject: Your Series A
+Hi Priya,
+Congrats on the Series A! Your approach to autonomous mowing really resonated with me. Innovative work.
+I'd love to learn more. I led suspension on our Formula SAE car.
+Would you have 10 min to tell me how your hardware team is growing?
+=== C
+Subject: Your Dayton pilot line
+Hi Quinn,
+Curious how you think about scaling from pilot to volume. It's a fascinating problem and one I keep coming back to.
+I built a changeover fixture at my internship.
+Would you have 10 min to tell me how your team approaches scaling?
+"""
+
+    def batch(self, text, kind="email"):
+        path = os.path.join(self.tmp.name, "batch.md")
+        open(path, "w").write(text)
+        return self.run_cc("check", "--batch", path, "--kind", kind)
+
+    def test_generic_emails_now_warn(self):
+        """Three generic emails from the Dec 6 review passed clean before; each now draws a warning."""
+        out = self.batch(self.GENERIC).stdout
+        one, two, three = out.split("## 1. A")[1].split("## 2. B")[0], out.split("## 2. B")[1].split("## 3. C")[0], \
+            out.split("## 3. C")[1].split("## Across the batch")[0]
+        self.assertIn("stock phrase 'caught my eye'", one)
+        self.assertIn("verdict on their company 'smart bet'", one)
+        for label in ("resonated with", "congrats on the", "I'd love to learn more"):
+            self.assertIn(f"stock phrase '{label}'", two)
+        self.assertEqual(three.strip().splitlines()[-1], "ok", three)
+        across = out[out.index("## Across the batch"):]
+        self.assertIn("3 of 3 asks start with 'tell me how your' (drafts 1 (A), 2 (B), 3 (C))", across)
+        self.assertIn("3 of 3 subjects start with 'your' (drafts 1 (A), 2 (B), 3 (C))", across)
+
+    def test_new_stock_phrases_and_verdicts(self):
+        def out(text):
+            return self.run_cc("check", stdin=text).stdout
+        for phrase, label in (("Your launch caught my eye.", "caught my eye"),
+                              ("It resonates with me.", "resonated with"), ("Great news on the round.", "great news on"),
+                              ("I love the momentum.", "love the momentum"),
+                              ("Congrats on the round.", "congrats on the"),
+                              ("Congratulations on the launch.", "congratulations on"),
+                              ("I would love to learn more.", "I'd love to learn more")):
+            self.assertIn(f"stock phrase '{label}'", out(f"Hi Sam, {phrase} Would you have 10 min to tell me how?"))
+        for verdict in ("bold call", "my bet is", "the right call", "smart move"):
+            o = out(f"Hi Sam, the second site is {verdict}. Would you have 10 min to tell me how it runs?")
+            self.assertIn(f"verdict on their company '{verdict}'", o)
+        self.assertNotIn("verdict", out("Hi Sam, who made the call to open the second site first? Would you have "
+                                        "10 min to tell me how it runs?"))
+        self.assertNotIn("stock phrase", out("Hi Sam, the plant design resonates. Would you have 10 min to tell me "
+                                             "how it runs?"))
+        o = self.run_cc("check", "--kind", "email", stdin="Subject: A bold call on the second site\nHi Sam, saw the "
+                                                          "site. Would you have 10 min to tell me how it runs?").stdout
+        self.assertIn("verdict on their company 'bold call'", o)  # the subject is checked too
+
+    def test_cold_question_ask_and_new_weak_asks(self):
+        cold = "Hi Jordan, saw Acme opened a second test site in October. Who decides what gets tested there first?"
+        for kind in ("note", "email", "message"):
+            o = self.run_cc("check", "--kind", kind, stdin=cold).stdout
+            self.assertEqual(o.strip().splitlines()[-1], "ok", kind + o)
+        for ask, flag in (("Any advice for a new grad?", "any advice"), ("Do you have time this week?",
+                          "do you have time"), ("Could we chat sometime?", "could we chat")):
+            o = self.run_cc("check", stdin="Hi Sam, saw the new line. " + ask).stdout
+            self.assertIn(f"weak ask '{flag}'", o)
+            self.assertIn("one question about their thing", o)
+
+    def test_batch_leaves_the_self_intro_out_of_shared_phrases(self):
+        cc = load_cc()
+        cc.configure(cc.load_config(type("A", (), {"config": self.cfg})()))
+        for s in ("I'm a State CS and Econ senior looking at ops roles at hardware startups.",
+                  "I finish CS and Economics at State University in May and want to do ops.",
+                  "I graduate in May.", "Senior at State University, looking at ops."):
+            self.assertTrue(cc.is_self_intro(s), s)
+        for s in ("I closed 12 sponsors for our robotics club.", "Saw the senior team grew to 40.",
+                  "We graduated the pilot line to volume."):
+            self.assertFalse(cc.is_self_intro(s), s)
+        intro = "I'm a State CS and Econ senior looking at ops roles at hardware startups."
+        text = (f"=== Jordan, Acme\nHi Jordan, saw Acme opened a second test site. At my internship I built the parts "
+                f"tracker for our two shops. {intro} Would you have 10 min to tell me how you track parts there?\n"
+                f"=== Sam, Globex\nHi Sam, why add a second shift on the Springfield line now? {intro} Would you have "
+                f"10 min to tell me who plans the week?\n")
+        out = self.batch(text, "message").stdout
+        self.assertNotIn("share the phrase", out)
+        out = self.batch(text.replace("now?", "now? At my internship I built the parts tracker for our two shops."),
+                         "message").stdout
+        self.assertIn("share the phrase 'at my internship i built the parts tracker for our two shops'", out)
+        self.assertNotIn("senior", out[out.index("## Across the batch"):])
+
+    def test_batch_asks_and_subjects_that_start_alike(self):
+        # every 10-minute ask shares "would you have 10 min to": that alone is not a warning
+        varied = ("=== a\nSubject: Your second site\nHi Jo, saw the site. Would you have 10 min to tell me how you "
+                  "staff it?\n=== b\nSubject: Two shifts on one line\nHi Al, saw the line. Would you have 10 min to "
+                  "tell me what broke first?\n=== c\nSubject: The depot move\nHi Bo, saw the depot. Would you have 10 "
+                  "min to tell me who runs dispatch?\n")
+        out = self.batch(varied).stdout
+        self.assertIn("ok: no shared opening, ask, subject or phrase.", out)
+        alike = varied.replace("what broke first", "how you staff the line").replace("Two shifts", "Your two shifts")
+        out = self.batch(alike).stdout
+        self.assertIn("2 of 3 asks start with 'tell me how you' (drafts 1 (a), 2 (b))", out)
+        self.assertIn("2 of 3 subjects start with 'your' (drafts 1 (a), 2 (b))", out)
+        # half is not more than half
+        fourth = ("=== d\nSubject: Field crews in winter\nHi Cy, saw the crews. Would you have 10 min to tell me what "
+                  "gear they carry?\n")
+        out = self.batch(varied.replace("The depot", "Your depot") + fourth).stdout
+        self.assertNotIn("subjects start with", out)
+        # a group already flagged as identical is not reported twice
+        same = varied.replace("Two shifts on one line", "Your second site").replace("what broke first", "how you "
+                                                                                       "staff it")
+        out = self.batch(same).stdout
+        self.assertIn("same subject line", out)
+        self.assertIn("ERROR same ask", out)
+        self.assertNotIn("subjects start with", out)
+        self.assertNotIn("asks start with", out)
+
+    def test_reply_sets_next_touch_and_due_skips_spent_dates(self):
+        self.company()
+        for name in ("Via Only", "Meeting", "Given Date", "Old Note"):
+            self.person(name)
+            self.run_cc("mark", "--person", name, "--outreach", "sent", "--date", "2026-11-01")
+        self.run_cc("mark", "--person", "Via Only", "--replied-via", "email", "--date", "2026-11-05")
+        self.assertIn("next_touch: 2026-11-12", open(self.ppath("Via Only")).read())
+        self.run_cc("mark", "--person", "Meeting", "--outreach", "meeting", "--date", "2026-11-06")
+        self.assertIn("next_touch: 2026-11-08", open(self.ppath("Meeting")).read())  # a meeting keeps its date
+        self.run_cc("mark", "--person", "Given Date", "--outreach", "replied", "--next-touch", "2026-11-20",
+                    "--date", "2026-11-05")
+        self.assertIn("next_touch: 2026-11-20", open(self.ppath("Given Date")).read())
+        # a note marked replied before the `replied` cadence row kept its old follow-up date
+        self.sub_file(self.ppath("Old Note"), "outreach: sent", "outreach: replied\nreplied_on: 2026-11-09")
+        self.assertIn("next_touch: 2026-11-08", open(self.ppath("Old Note")).read())
+        out = self.run_cc("due", "--all", today="2026-11-10").stdout
+        self.assertNotIn("Old Note", out)
+        self.assertNotIn("Via Only", out)
+        self.assertIn("Via Only", self.run_cc("due", today="2026-11-12").stdout)
+        loop = self.run_cc("loop", today="2026-11-10").stdout
+        self.assertIn("| Via Only |", loop)
+        self.assertIn("replied: answer now; on the due date, check a call got booked | 2026-11-12", loop)
+        # Old Note: its pre-reply date is spent, so the check moves to 7 days after the reply
+        self.assertRegex(loop, r"\| Old Note \|[^\n]*check a call got booked \| 2026-11-16")
+        # Meeting: 11-08 was the note-sent nudge, spent by the reply on 11-06
+        self.assertIn("meeting booked: prep, then the thank-you the same day (log --event interview) | 2026-11-13", loop)
+        brief = self.run_cc("brief", today="2026-11-10").stdout
+        self.assertNotIn("next touch 2026-11-08", brief)
+        self.assertIn("Old Note (Acme Robotics), replied, last contact 2026-11-01, next touch 2026-11-16", brief)
+        out = self.run_cc("due", today="2026-11-16").stdout
+        cc = load_cc()
+        self.assertIn(f"| person | Old Note | {cc.CADENCE['replied'][1]}", out)
+        self.assertIn(f"| person | Meeting | {cc.MEETING_STEP}", out)
+        self.assertNotIn("follow up (outreach replied", out)
+
+    def test_later_follow_up_date_survives_a_logged_reply(self):
+        # a date the user set ("after the holidays") is never moved earlier by logging a reply or a meeting
+        self.company(); self.person("Chris")
+        self.run_cc("mark", "--person", "Chris", "--outreach", "sent", "--date", "2026-11-12")
+        self.run_cc("mark", "--person", "Chris", "--outreach", "replied", "--next-touch", "2027-01-04",
+                    "--date", "2026-11-23")
+        self.run_cc("mark", "--person", "Chris", "--replied-via", "email", "--date", "2026-12-07")
+        self.assertIn("next_touch: 2027-01-04", open(self.ppath("Chris")).read())
+        self.run_cc("mark", "--person", "Chris", "--outreach", "meeting", "--date", "2026-12-08")
+        self.assertIn("next_touch: 2027-01-04", open(self.ppath("Chris")).read())
+
+    def test_doctor_flags_values_left_from_the_example(self):
+        out = self.run_cc("doctor", today="2026-11-10").stdout
+        self.assertIn("todo profile", out)
+        for what in ("[profile] first_name", "[profile] school", "[profile] school_short", "[profile] voice_samples",
+                     "[warm] alumni", "[[proofs]]", "[[lanes]]", "[profile] home_city", "[search] home_region",
+                     "[search] home_region_pattern"):
+            self.assertIn(f"todo example value: {what} is still the one from config.example.toml", out)
+        self.assertNotIn("phases", out)
+        self.assertNotIn("ok  home region", out)
+        cfg = self.premium_cfg({'name = "Alex Example"': 'name = "Dana Real"', 'first_name = "Alex"':
+                                'first_name = "Dana"', 'school = "State University"': 'school = "Lakeside College"',
+                                'school_short = "State"': 'school_short = "Lakeside"', "Hi Sam, hope": "Hey Sam, hope",
+                                'alumni = ["State University", "State Robotics Club"]': 'alumni = ["Lakeside College"]',
+                                'tag = "sponsors-12"': 'tag = "sponsors-9"', 'id = "A"': 'id = "X"',
+                                'home_city = "Springfield, IL"': 'home_city = "Columbus, OH"',
+                                'home_region = "Illinois"': 'home_region = "Ohio"',
+                                'illinois|chicago|springfield|evanston|naperville': 'ohio|columbus|toledo'})
+        out = self.run_cc("doctor", config=cfg, today="2026-11-10").stdout
+        self.assertNotIn("todo example value", out)
+        self.assertIn("ok  profile: Dana Real, Lakeside College", out)
+        self.assertIn("ok  home region: Ohio", out)
+
+    def test_doctor_without_a_readable_example_keeps_the_name_check(self):
+        skill = os.path.join(self.tmp.name, "skill")
+        os.makedirs(os.path.join(skill, "scripts"))
+        cc_copy = os.path.join(skill, "scripts", "cc.py")
+        open(cc_copy, "w", encoding="utf-8").write(open(CC, encoding="utf-8").read())
+        env = dict(os.environ, JOB_KIT_CONFIG=self.cfg)
+        for example in (None, "this is = not toml [[["):
+            if example is not None:
+                open(os.path.join(skill, "config.example.toml"), "w").write(example)
+            r = subprocess.run([sys.executable, "-I", cc_copy, "doctor"], capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertIn("todo profile", r.stdout)  # the old "Alex Example" guard
+            self.assertNotIn("todo example value", r.stdout)
+            self.assertIn("ok  home region: Illinois", r.stdout)
+
+    def test_reply_never_moves_next_touch_earlier_and_warns_on_odd_dates(self):
+        self.company()
+        self.person()
+        self.run_cc("mark", "--person", "Pat Lee", "--outreach", "sent", "--date", "2026-11-01",
+                    "--next-touch", "2026-11-30")  # they said "after the holidays"
+        self.run_cc("mark", "--person", "Pat Lee", "--replied-via", "email", "--date", "2026-11-05")
+        self.assertIn("next_touch: 2026-11-30", open(self.ppath()).read())
+        r = self.run_cc("mark", "--person", "Pat Lee", "--next-touch", "2026-11-03")
+        self.assertIn("next touch is before the reply date (2026-11-05); pass --date <reply day>", r.stdout)
+        self.assertIn("next_touch: 2026-11-03", open(self.ppath()).read())
+
+    def test_next_touch_after_a_reply(self):
+        cc = load_cc()
+        rep = {"replied_on": "2026-11-05", "sent_on": "2026-11-01"}
+        nt = lambda d, **kw: cc.next_touch(dict(rep, next_touch=d, **kw))
+        self.assertEqual(nt("2026-11-03").isoformat(), "2026-11-12")          # before the reply: stays visible
+        self.assertEqual(nt("2026-11-08").isoformat(), "2026-11-12")          # the spent note-sent nudge
+        self.assertEqual(nt("2026-11-12", email_on="2026-11-05").isoformat(), "2026-11-12")
+        self.assertEqual(nt("2026-11-09", email_on="2026-11-02").isoformat(), "2026-11-12")  # spent email nudge
+        self.assertEqual(nt("2026-11-20").isoformat(), "2026-11-20")          # a date the user chose
+        self.assertEqual(nt("2026-11-05").isoformat(), "2026-11-05")          # on the reply day, not a nudge
+        same_day = {"replied_on": "2026-11-08", "sent_on": "2026-11-01", "next_touch": "2026-11-08"}
+        self.assertEqual(cc.next_touch(same_day).isoformat(), "2026-11-15")   # on the reply day, and the nudge
+        self.assertEqual(cc.next_touch({"next_touch": "2026-11-03"}).isoformat(), "2026-11-03")  # no reply yet
+        self.assertIsNone(cc.next_touch({"replied_on": "2026-11-05"}))
+
+    def test_self_intro_shapes_and_one_per_draft(self):
+        cc = load_cc()
+        cc.configure(cc.load_config(type("A", (), {"config": self.cfg})()))
+        for s in ("I'm majoring in CS at State.", "I am a new grad looking at ops.", "I'm graduating in the spring.",
+                  "State class of 2027, looking at ops."):
+            self.assertTrue(cc.is_self_intro(s), s)
+        for s in ("I led a team of 40 student engineers that built our pod.",
+                  "I was the student lead who closed corporate sponsors for the robotics club.",
+                  "I closed a major sponsor.", "I'm a senior who ran sponsorships for the club.",
+                  "A major sponsor at State signed on."):
+            self.assertFalse(cc.is_self_intro(s), s)
+        intro = "I'm a State CS and Econ senior looking at ops roles at hardware startups."
+        second = "I'm also a student who finishes at State University in May with two degrees."
+        text = (f"=== a\nHi Jo, saw the second site open. {intro} {second} Would you have 10 min to tell me who "
+                f"runs it?\n=== b\nHi Al, why one shift on the line? {intro} {second} Would you have 10 min to tell "
+                f"me how you plan the week?\n")
+        out = self.batch(text, "message").stdout
+        across = out[out.index("## Across the batch"):]
+        self.assertNotIn("looking at ops roles at hardware", across)  # the first intro is exempt
+        self.assertIn("who finishes at", across)                      # a second one is compared
+
+    def test_ask_variety_strips_any_time_ask(self):
+        cc = load_cc()
+        for ask in ("Would you have 10 minutes to tell me how you staff it?",
+                    "Would you have ten minutes to tell me how you staff it?",
+                    "Would you have 10 min this week to tell me how you staff it?"):
+            self.assertEqual(cc.ask_key(ask), "tell me how you", ask)
+        drafts = "".join(f"=== {n}\nHi {n}, saw the {t}. Would you have 10 min to tell me {a}?\n" for n, t, a in (
+            ("Jo", "site", "how you staff it"), ("Al", "line", "how you plan shifts"), ("Bo", "depot",
+                                                                                        "who runs dispatch"),
+            ("Cy", "crews", "what gear they carry")))
+        out = self.batch(drafts, "message").stdout
+        self.assertNotIn("asks start with", out)  # 2 of 4 is not more than half
+
+    def test_weak_asks_round_two(self):
+        def out(text, kind="message"):
+            return self.run_cc("check", "--kind", kind, stdin=text).stdout
+        for ask in ("Would you have 10 min?", "Would you have 10 minutes this week?", "Got a few minutes?"):
+            self.assertIn("the ask stops at the time", out(f"Hi Sam, saw the new line. {ask}"), ask)
+        for ask, verb in (("Would you have 10 min to chat?", "chat"),
+                          ("Would you have 15 minutes this week to catch up?", "catch up"),
+                          ("Would you have 10 min to connect?", "connect")):
+            self.assertIn(f"weak ask '... to {verb}'", out(f"Hi Sam, saw the new line. {ask}"), ask)
+        ok = out("Hi Sam, saw the new line. Would you have 10 min to talk me through how you staffed it?")
+        self.assertNotIn("weak ask", ok)
+        self.assertNotIn("stops at the time", ok)
+        for ask, flag in (("Would I be a fit for the ops team?", "would i be a fit"),
+                          ("Am I a good fit for it?", "am i a good fit")):
+            self.assertIn(f"weak ask '{flag}'", out(f"Hi Sam, saw the new line. {ask}"))
+        hiring = "Hi Sam, saw the new line. Are you hiring new grads?"
+        self.assertIn("No job ask in a cold note or email", out(hiring, "note"))
+        self.assertIn("No job ask in a cold note or email", out(hiring, "email"))
+        self.assertIn("No job ask before the application phase unless there is an open req", out(hiring))
+        self.assertIn("weak ask 'do you have time'", out("Hi Sam, do you have time this week?"))
+        self.assertIn("weak ask 'do you have time'", out("Hi Sam, saw the line. Do you have time to talk soon?"))
+        self.assertNotIn("do you have time", out("Hi Sam, saw the second site. How do you have time to run two "
+                                                 "sites?"))
+
+    def test_note_soft_limit_above_200(self):
+        cfg = self.premium_cfg()
+        note = "Hi Sam, saw the second site open. " + "x" * 190 + " Who runs it?"
+        r = self.run_cc("check", "--kind", "note", stdin=note, config=cfg)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("aim for under 200", r.stdout)
+        r = self.run_cc("check", "--kind", "note", stdin=note)
+        self.assertEqual(r.returncode, 1)  # over the free 200 limit: an error, not the soft warning
+        self.assertNotIn("aim for under 200", r.stdout)
+
+    def test_batch_kind_per_draft(self):
+        text = ("=== Ines, Quillmoor [note]\nHi Ines, saw Quillmoor opened a depot. I'm a State CS senior. Who runs "
+                "it?\n=== Bo, Globex\nSubject: The depot move\nHi Bo, saw the depot. Would you have 10 min to tell "
+                "me who runs dispatch?\n=== Cy, Initech\nHi Cy, saw the crews. Would you have 10 min to tell me what "
+                "gear they carry?\n")
+        out = self.batch(text, "message").stdout
+        self.assertIn("## 1. Ines, Quillmoor\nnote: ", out)
+        self.assertIn(" chars", out.split("## 1.")[1].split("## 2.")[0])
+        self.assertIn("## 2. Bo, Globex\nemail: ", out)
+        self.assertIn("## 3. Cy, Initech\nmessage: ", out)
+        self.assertNotIn("[note]", out)
 
 
 class SweepFilters(unittest.TestCase):

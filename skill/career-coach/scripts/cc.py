@@ -2,11 +2,13 @@
 """career-coach helper CLI. Stdlib only.
 
 Subcommands:
-  doctor          check vault paths, Fact Sheet, data files, search phase (--net also probes ATS APIs)
+  doctor          check vault paths, Fact Sheet, data files, search phase, config values still copied from
+                  config.example.toml (--net also probes ATS APIs)
   facts           print usable (verified) facts from the Fact Sheet; --all shows blocked rows too
-  check           lint a draft: em dashes, length, old template frames, weak asks, hedges, long or comma-heavy
-                  sentences, and every number against the Fact Sheet; --batch also compares drafts with each
-                  other (same opening, same ask, shared phrases)
+  check           lint a draft: em dashes, length, old template frames, verdicts, weak asks, hedges, stock
+                  phrases, long or comma-heavy sentences, and every number against the Fact Sheet; --batch also
+                  compares drafts with each other (same opening, same ask, asks or subjects that start alike,
+                  shared phrases)
   jobs            list open roles for a company from Greenhouse, Lever or Ashby with posted dates
   sweep           every board in Data/ats.tsv at once: business roles posted in the last N days
   questions       the application form questions for one Greenhouse or Lever posting
@@ -266,6 +268,7 @@ CADENCE = {
     "interview": (0, "send the thank-you note"),
     "applied-email": (3, "applied and LinkedIn touch sent, no reply: send the follow-up email naming the role"),
     "email-sent": (7, "no reply to the email: second contact at the company, or a last LinkedIn touch"),
+    "replied": (7, "they replied: answer right away; if no call is booked by this date, nudge once in the thread"),
 }
 
 # The Apply Loop (references/apply-loop.md): optional person fields that make the loop measurable.
@@ -803,7 +806,10 @@ SLOP = [("hope this finds you well", r"hope this (?:message |email |note )?finds
         ("just following up", r"just following up"), ("just checking in", r"just checking in"),
         ("bumping this", r"bumping this"), ("my name is", r"my name is"), ("spearheaded", r"spearhead\w*"),
         ("I am confident", r"i(?: am|'m) confident"), ("valuable addition", r"valuable addition"),
-        ("business acumen", r"business acumen")]
+        ("business acumen", r"business acumen"), ("caught my eye", r"caught my eye"),
+        ("resonated with", r"resonat(?:e|ed|es|ing) with"), ("congrats on the", r"congrats on the"),
+        ("congratulations on", r"congratulations on"), ("I'd love to learn more", r"i(?:'d| would) love to learn more"),
+        ("great news on", r"great news on"), ("love the momentum", r"love the momentum")]
 HEDGES = ["i'd guess", "i would guess", "seems like", "looks like", "reads like", "i'm not sure but", "i think",
           "must be", "i was wondering if", "just wanted to", "sorry to bother"]
 # Template frames that recipients called out as AI-written in Dec 2026 (writing-rules.md, "What changed
@@ -812,12 +818,24 @@ HEDGES = ["i'd guess", "i would guess", "seems like", "looks like", "reads like"
 OLD_FRAMES = ["what i find interesting about", "what i find interesting is", "to me the", "to me, the", "gets real",
               "is the kind of", "is exactly the kind", "is the seat i want", "is the work i want", "the stretch of",
               "sits between", "is the move i want to understand", "what i can't figure out from the outside"]
-# Asks that read as filler. The ask is one sentence: "Would you have 10 min to <tell me X>?"
+# Verdicts on the recipient's own company. The user's take, if any, comes from the user (writing-rules.md).
+VERDICTS = ["bold call", "bold move", "my bet is", "the right call", "the right move", "smart move", "smart bet"]
+# Asks that read as filler. The ask is one sentence: "Would you have 10 min to <tell me X>?", or on a cold email
+# or note, one question about their thing that can be answered in a sentence.
 OLD_ASKS = ["open to a call", "open to a quick call", "open to a quick chat", "open to chatting", "open to connecting",
             "10 min sometime", "10 minutes sometime", "got 10 min", "happy to hop on", "hop on a call",
             "hop on a quick call", "works for me", "would love to connect", "love to connect",
             "let me know if you'd like to chat", "let me know if you're open", "happy to meet", "grab coffee",
-            "grab a coffee", "for a call on", "for a quick call on"]
+            "grab a coffee", "for a call on", "for a quick call on", "any advice", "could we chat",
+            "would i be a fit", "would i be a good fit", "am i a fit", "am i a good fit"]
+ASK_HINT = "'Would you have 10 min to <tell me X>?', or on a cold email or note, one question about their thing"
+TIME_WORD = r"\b(?:\d+|a few|five|ten|fifteen|twenty|thirty)[ -]?(?:min|mins|minute|minutes)\b"
+# "Would you have 10 min?" with no X, and "10 min to chat" (a meeting request, not a question about their thing)
+TIME_ONLY_RE = re.compile(TIME_WORD + r"(?:\s+(?:this|next)\s+week|\s+sometime|\s+today|\s+tomorrow|\s+soon)?\s*\?\s*$")
+TIME_TO_MEET_RE = re.compile(TIME_WORD + r"[^.?!\n]{0,20}?\bto (chat|talk(?! (?:me )?through)|connect|meet|catch up)\b")
+DO_YOU_HAVE_TIME_RE = re.compile(r"^do you have time\b|\bdo you have time to (?:chat|talk|meet|connect)\b")
+JOB_ASKS = ["are you hiring"]
+NOTE_AIM = 200           # a connection note aims under 200 characters even with Premium (openers.md)
 SUBJECT_ABOUT_ME = ["seeking", "opportunit", "introduction", "inquiry", "resume", "from a "]
 LIMITS = {"note": ("chars", 200), "message": ("words", 120), "email": ("words", 160), "answer": ("words", 300)}
 SOFT_WORDS = {"message": (100, "60 to 100 words"), "email": (120, "50 to 120 words, 2 to 4 short lines")}
@@ -897,9 +915,28 @@ def voice_warnings(text, subject="", kind="message"):
     for p in burned_phrases():
         if has(low, p):
             warns.append(f"burned phrase '{p}' (from [writing] burned_phrases). Write this line fresh.")
+    low_subject = subject.lower().replace("’", "'")
+    for p in VERDICTS:
+        if has(low, p) or has(low_subject, p):
+            warns.append(f"verdict on their company '{p}'. Cut it: a take comes from the user, or there is none.")
     for p in OLD_ASKS:
         if has(low, p):
-            warns.append(f"weak ask '{p}'. Use one clean sentence: 'Would you have 10 min to <tell me X>?'")
+            warns.append(f"weak ask '{p}'. Use one clean sentence: {ASK_HINT}.")
+    ask_sents = sentences(GREETING_RE.sub("", text, count=1))
+    if any(DO_YOU_HAVE_TIME_RE.search(s.lower()) for s in ask_sents):
+        warns.append(f"weak ask 'do you have time'. Use one clean sentence: {ASK_HINT}.")
+    last = (ask_sents or [""])[-1].lower().replace("’", "'")
+    m = TIME_TO_MEET_RE.search(last)
+    if m:
+        warns.append(f"weak ask '... to {m.group(1)}'. Say what for: {ASK_HINT}.")
+    elif TIME_ONLY_RE.search(last):
+        warns.append(f"the ask stops at the time. Say what for: {ASK_HINT}.")
+    for p in JOB_ASKS:
+        if has(low, p):
+            warns.append(f"job ask '{p}'. " + ("No job ask in a cold note or email: ask about their thing instead."
+                                                if kind in ("note", "email") else
+                                                "No job ask before the application phase unless there is an open "
+                                                "req."))
     sents = sentences(text)
     for s in sents:
         if s.count(",") > MAX_COMMAS:
@@ -948,10 +985,13 @@ def lint_text(text, kind, rows, allow=(), strict=False):
     size = len(body) if unit == "chars" else len(WORD_RE.findall(body))
     if size > limit:
         errors.append(f"{kind} is {size} {unit}; limit is {limit}.")
+    elif kind == "note" and size > NOTE_AIM:
+        warns.append(f"note is {size} chars; aim for under {NOTE_AIM} (hook, who and why, ask). The limit is a "
+                     "ceiling, not a target.")
     elif kind in SOFT_WORDS and size > SOFT_WORDS[kind][0]:
         warns.append(f"{kind} is {size} words; aim for {SOFT_WORDS[kind][1]}. Limits are ceilings, not targets.")
     if outreach and not body.rstrip().endswith("?"):
-        warns.append("does not end on a question. End with one ask: 'Would you have 10 min to <tell me X>?'")
+        warns.append(f"does not end on a question. End with one ask: {ASK_HINT}.")
     low = full.lower().replace("’", "'")
     if outreach:
         for h in HEDGES:
@@ -1003,6 +1043,20 @@ def lint_text(text, kind, rows, allow=(), strict=False):
 BATCH_MARK_RE = re.compile(r"^={3,}[ \t]*(.*?)[ \t=]*$")
 OPEN_WORDS = 3     # drafts whose first sentence starts with the same 3 words share an opening move
 PHRASE_WORDS = 5   # a 5-word run that appears in two drafts is a shared skeleton line
+ASK_WORDS = 4      # most asks starting with the same 4 words (after "would you have ... to") is a template
+# The half-line who and why ("I'm a State CS senior graduating in May, looking at ops roles"). It is meant to read
+# alike across a batch, so the shared-phrase check leaves out one such sentence per draft, in one of these shapes.
+INTRO_MONTH = (r"(?:january|february|march|april|may|june|july|august|september|october|november|december|"
+               r"the spring|the fall|spring|fall|summer|winter)")
+INTRO_SHAPES = [
+    re.compile(r"^i(?:'m| am) an? [^.?!]*?\b(?:senior|junior|sophomore|freshman|student|new grad)\b"),
+    re.compile(r"^i(?:'m| am)? (?:majoring|major) in\b"),
+    re.compile(r"^i(?:'m| am| will|'ll)? (?:graduat\w*|finish\w*)\b[^.?!]{0,60}?\bin " + INTRO_MONTH + r"\b"),
+]
+INTRO_YEAR_RE = re.compile(r"\b(?:senior|junior|sophomore|freshman|student|new grad|class of|graduat\w*|majoring|"
+                           r"major in|20\d\d)\b")
+PROOF_VERB_RE = re.compile(r"\b(?:closed|built|ran|led|managed|grew|started|launched|sold|raised|worked|won|cut)\b")
+KIND_LABEL_RE = re.compile(r"[ \t]*\[(note|message|email|answer)\][ \t]*$", re.I)
 I_FORMS = {"I", "I'm", "I've", "I'd", "I'll"}
 FILLER = {"i", "i'm", "a", "an", "the", "to", "and", "of", "in", "on", "for", "at", "is", "it", "you", "your", "my",
           "me", "we", "our", "that", "this", "with", "be", "was", "are", "so", "but", "or", "as", "about", "how",
@@ -1066,6 +1120,43 @@ def masked_tokens(sentence):
     return out
 
 
+def is_self_intro(sentence):
+    """True for the half-line who and why: 'I'm a State CS senior ...', 'I'm majoring in ...', 'I graduate (or
+    finish) ... in May', or a line naming the config's school with a year word ('State CS senior here'). Never a
+    line with a proof verb ('I led a team of 40 student engineers'): that is a claim, and claims get compared."""
+    low = sentence.lower().replace("’", "'").strip()
+    if PROOF_VERB_RE.search(low):
+        return False
+    if any(rx.search(low) for rx in INTRO_SHAPES):
+        return True
+    return bool(INTRO_YEAR_RE.search(low)) and any(has(low, s.lower()) for s in
+                                                   (profile("school"), profile("school_short")) if s.strip())
+
+
+def intro_index(sents):
+    """Index of the first self-intro sentence, or None. Only one per draft is left out of the phrase check."""
+    return next((i for i, s in enumerate(sents) if is_self_intro(s)), None)
+
+
+def ask_key(sentence):
+    """The first ASK_WORDS words of an ask, names masked, after 'would you have ... to' ('10 min to', 'ten
+    minutes this week to': every time ask starts that way, so it says nothing about variety). '' when the rest
+    is shorter than ASK_WORDS."""
+    t = masked_tokens(sentence)
+    if t[:3] == ["would", "you", "have"] and "to" in t[3:]:
+        t = t[t.index("to", 3) + 1:]
+    return " ".join(t[:ASK_WORDS]) if len(t) >= ASK_WORDS else ""
+
+
+def draft_kind(label, text, default):
+    """(label, kind) for one draft in a batch: a '[note]', '[message]', '[email]' or '[answer]' at the end of the
+    label wins (and is cut from the label), then a 'Subject:' first line means email, else the --kind given."""
+    m = KIND_LABEL_RE.search(label or "")
+    if m:
+        return KIND_LABEL_RE.sub("", label), m.group(1).lower()
+    return label, ("email" if split_subject(text)[0] else default)
+
+
 def draft_parts(text):
     """(subject, sentences, index of the ask) for one draft, greeting removed. The ask is the last sentence that
     ends with '?', else the last sentence; anything after it (a sign-off) is left out of the comparison."""
@@ -1078,7 +1169,8 @@ def draft_parts(text):
 
 def batch_findings(drafts):
     """(errors, warnings) across drafts: the same ask, the same first sentence, the same opening words, the same
-    subject, and phrases of PHRASE_WORDS+ words that appear in more than one draft."""
+    subject, more than half the asks or subjects starting the same way, and phrases of PHRASE_WORDS+ words that
+    appear in more than one draft (the self-intro sentence is left out of that one)."""
     errors, warns = [], []
     parts = [draft_parts(t) for _, t in drafts]
 
@@ -1093,9 +1185,16 @@ def batch_findings(drafts):
                 g.setdefault(k, []).append(i)
         return [ids for ids in g.values() if len(ids) > 1]
 
-    for ids in groups(lambda p: " ".join(masked_tokens(p[1][p[2]])) if p[1] else ""):
+    same_ask = groups(lambda p: " ".join(masked_tokens(p[1][p[2]])) if p[1] else "")
+    for ids in same_ask:
         s = parts[ids[0]][1][parts[ids[0]][2]]
         errors.append(f"same ask in drafts {who(ids)}: '{s[:70]}'. Each person gets their own question.")
+    for ids in groups(lambda p: ask_key(p[1][p[2]]) if p[1] else ""):
+        if 2 * len(ids) <= len(parts) or any(set(ids) <= set(g) for g in same_ask):
+            continue
+        words = ask_key(parts[ids[0]][1][parts[ids[0]][2]]).replace("_", "<name>")
+        warns.append(f"{len(ids)} of {len(parts)} asks start with '{words}' (drafts {who(ids)}). Ask each person "
+                     "their own question.")
     same_first = set()
     for ids in groups(lambda p: " ".join(masked_tokens(p[1][0])) if p[1] and p[2] > 0 else ""):
         same_first |= set(ids)
@@ -1108,10 +1207,22 @@ def batch_findings(drafts):
         words = " ".join(masked_tokens(parts[ids[0]][1][0])[:OPEN_WORDS]).replace("_", "<name>")
         warns.append(f"drafts {who(ids)} open with the same words '{words}'. Vary the opening move: a question, "
                      "your reason for writing, a plain observation, a shared link.")
-    for ids in groups(lambda p: " ".join(masked_tokens(p[0])) if p[0] else ""):
+    same_subject = groups(lambda p: " ".join(masked_tokens(p[0])) if p[0] else "")
+    for ids in same_subject:
         warns.append(f"same subject line in drafts {who(ids)}: '{parts[ids[0]][0]}'. Make each one about their thing.")
-    # shared phrases: PHRASE_WORDS-word runs inside sentences before the ask
-    toks = [[masked_tokens(s) for s in p[1][:p[2]]] for p in parts]
+    n_subjects = sum(1 for p in parts if masked_tokens(p[0]))
+    for ids in groups(lambda p: (masked_tokens(p[0]) or [""])[0]):
+        if 2 * len(ids) <= n_subjects or any(set(ids) <= set(g) for g in same_subject):
+            continue
+        word = masked_tokens(parts[ids[0]][0])[0]
+        warns.append(f"{len(ids)} of {n_subjects} subjects start with '{word}' (drafts {who(ids)}). Start each one "
+                     "differently.")
+    # shared phrases: PHRASE_WORDS-word runs inside sentences before the ask, one self-intro per draft left out
+    toks = []
+    for p in parts:
+        pre = p[1][:p[2]]
+        skip = intro_index(pre)
+        toks.append([masked_tokens(s) for k, s in enumerate(pre) if k != skip])
     seen = {}
     for i, sents in enumerate(toks):
         for s in sents:
@@ -1174,18 +1285,24 @@ def check_batch(args, rows):
     drafts = read_batch(args.batch)
     if not drafts:
         die(f"no drafts found in {args.batch}. Put one draft per .md or .txt file, or split one file with '===' lines.")
-    unit = LIMITS.get(args.kind, ("words",))[0]
+    kinds = []
+    for i, (label, text) in enumerate(drafts):
+        label, kind = draft_kind(label, text, args.kind)
+        drafts[i] = (label, text)
+        kinds.append(kind)
     print(f"# check --batch: {len(drafts)} drafts, kind {args.kind}, from {args.batch}")
     if len(drafts) == 1 and not os.path.isdir(args.batch):
-        _, _, size = lint_text(drafts[0][1], args.kind, rows)
-        limit = note_limit() if args.kind == "note" else LIMITS.get(args.kind, ("words", 160))[1]
+        _, _, size = lint_text(drafts[0][1], kinds[0], rows)
+        limit = note_limit() if kinds[0] == "note" else LIMITS.get(kinds[0], ("words", 160))[1]
         if size > limit:
-            print(f"WARN  found one draft and it is over the {args.kind} limit ({size} {unit}). Split the drafts with "
-                  "'=== Name, Company' lines or '### 1. Name, Company' headings.")
+            print(f"WARN  found one draft and it is over the {kinds[0]} limit ({size} "
+                  f"{LIMITS.get(kinds[0], ('words',))[0]}). Split the drafts with '=== Name, Company' lines or "
+                  "'### 1. Name, Company' headings.")
     n_err = n_warn = 0
     for i, (label, text) in enumerate(drafts, 1):
-        errors, warns, size = lint_text(text, args.kind, rows, args.allow or [], strict=args.strict)
-        print(f"\n## {i}. {label}\n{args.kind}: {size} {unit}")
+        kind = kinds[i - 1]
+        errors, warns, size = lint_text(text, kind, rows, args.allow or [], strict=args.strict)
+        print(f"\n## {i}. {label}\n{kind}: {size} {LIMITS.get(kind, ('words',))[0]}")
         for e in errors:
             print(f"ERROR {e}")
         for w in warns:
@@ -2360,10 +2477,20 @@ def cmd_mark(args):
         elif args.email == "sent":
             fm["email_on"] = day
             fm["last_contact"] = day
+        reply_logged = bool(args.replied_via) or args.outreach == "replied"  # a meeting keeps its own date
         if args.next_touch:
             fm["next_touch"] = args.next_touch
+            rep = as_date(fm.get("replied_on"))
+            if rep and as_date(args.next_touch) < rep:
+                print(f"WARN  next touch is before the reply date ({rep.isoformat()}); pass --date <reply day> if "
+                      "the reply came earlier.")
         elif args.event:
             fm["next_touch"] = cadence_date(args.event, day)
+        elif reply_logged:
+            # never earlier: a date the user set ("after the holidays") outlives the 7-day check
+            new, cur = cadence_date("replied", day), as_date(fm.get("next_touch"))
+            if not cur or cur < as_date(new):
+                fm["next_touch"] = new
         elif args.email == "sent":
             fm["next_touch"] = cadence_date("email-sent", day)
         elif args.outreach == "sent":
@@ -2546,12 +2673,14 @@ def collect_due(comps, people, days):
         o = p.get("outreach") or "not-contacted"
         if o in ("closed", "dormant"):
             continue
-        nt = as_date(p.get("next_touch"))
+        nt = next_touch(p)
         if not nt and o == "sent" and as_date(p.get("last_contact")):
             nt = as_date(cadence_date("note-sent", as_date(p.get("last_contact"))))
         if nt:
+            what = (MEETING_STEP if o == "meeting" else CADENCE["replied"][1] if is_replied(p)
+                    else f"follow up (outreach {o}, last contact {p.get('last_contact') or '-'})")
             items.append({"date": nt, "kind": "person", "name": p["_name"], "company": person_company(p),
-                          "what": f"follow up (outreach {o}, last contact {p.get('last_contact') or '-'})"})
+                          "what": what})
     by_key = companies_by_key(comps)
     for r in loop_rows(comps, people):
         if r["flag"] not in ("EMAIL DUE", "NOTE FIRST") or not r["due"]:  # APPLIED COLD is an application item
@@ -2698,9 +2827,9 @@ def cmd_brief(args):
         print("- none")
     print("\n## Replied: keep warm")
     rep_people = [p for p in people if keeps_warm(p)]
-    rep_people.sort(key=lambda p: (as_date(p.get("next_touch")) or dt.date.max, p["_name"]))
+    rep_people.sort(key=lambda p: (next_touch(p) or dt.date.max, p["_name"]))
     for p in rep_people[:args.limit]:
-        nt = as_date(p.get("next_touch"))
+        nt = next_touch(p)
         print(f"- {p['_name']} ({person_company(p) or '?'}), {p.get('outreach')}, last contact "
               f"{p.get('last_contact') or '-'}" + (f", next touch {nt.isoformat()}" if nt else ""))
     if len(rep_people) > args.limit:
@@ -2959,10 +3088,26 @@ def cmd_reach(args):
 # ---------------------------------------------------------------- the apply loop: touch, apply, email, measure
 
 LIVE_OUTREACH = ("sent", "replied", "meeting", "dormant", "closed")
+MEETING_STEP = "meeting booked: prep, then the thank-you the same day (log --event interview)"
 
 
 def is_replied(p):
     return (p.get("outreach") or "") in ("replied", "meeting") or bool(as_date(p.get("replied_on")))
+
+
+def next_touch(p):
+    """The person's next_touch date. For someone who replied, a follow-up date set for the cold nudge is spent:
+    a date before replied_on, or one that equals the note-sent date from sent_on or the email-sent date from
+    email_on, becomes replied_on plus the `replied` row (so they stay on the list, on the right day)."""
+    nt, rep = as_date(p.get("next_touch")), as_date(p.get("replied_on"))
+    if not (nt and rep):
+        return nt
+    later = rep + dt.timedelta(days=CADENCE["replied"][0])
+    if nt < rep:
+        return later
+    nudges = {as_date(cadence_date(ev, d)) for ev, d in (("note-sent", as_date(p.get("sent_on"))),
+                                                          ("email-sent", as_date(p.get("email_on")))) if d}
+    return later if nt in nudges else nt
 
 
 def first_touch_date(p):
@@ -3050,8 +3195,12 @@ def loop_rows(comps, people):
         step, due, flag = "", None, ""
         if o in ("dormant", "closed"):
             step = o
+        elif o == "meeting":
+            step, due = MEETING_STEP, next_touch(p)
         elif replied:
-            step, due = "replied: answer and book the call", as_date(p.get("next_touch"))
+            due = next_touch(p)
+            step = ("replied: answer now; on the due date, check a call got booked" if due
+                    else "replied: answer now and book the call")
         elif not live:
             step, due, flag = f"applied {app['applied']}: send the LinkedIn note first", TODAY, "NOTE FIRST"
         elif email_on:
@@ -3300,6 +3449,31 @@ TEMPLATE_TARGETS = {  # template file -> PATHS key it is copied to by `setup` (o
 }
 
 
+EXAMPLE_KEYS = [("profile", "name"), ("profile", "first_name"), ("profile", "school"), ("profile", "school_short"),
+                ("profile", "voice_samples"), ("warm", "alumni")]
+HOME_KEYS = [("profile", "home_city"), ("search", "home_region"), ("search", "home_region_pattern")]
+
+
+def example_leftovers(cfg):
+    """Config values still equal to config.example.toml (read now, so a new example never needs a code change):
+    name, first name, school and its short form, voice samples, alumni, proofs, lanes, and the home city, home
+    region and its pattern. Phases are left out: many users really do start when the example does. None when the
+    example file is missing or unreadable (doctor then falls back to its old name check)."""
+    try:
+        ex = load_toml(os.path.join(SKILL_DIR, "config.example.toml"))
+    except Exception:
+        return None
+    out = []
+    for sect, key in EXAMPLE_KEYS + HOME_KEYS:
+        theirs = (ex.get(sect) or {}).get(key)
+        if theirs and (cfg.get(sect) or {}).get(key) == theirs:
+            out.append(f"[{sect}] {key}")
+    for table in ("proofs", "lanes"):
+        if ex.get(table) and cfg.get(table) == ex.get(table):
+            out.append(f"[[{table}]]")
+    return out
+
+
 def cmd_doctor(args):
     ok = True
     lines = []
@@ -3310,12 +3484,16 @@ def cmd_doctor(args):
 
     cfg = CFG
     out(f"{'ok ' if cfg['_exists'] else 'MISSING'} config: {cfg['_path']}")
+    example = example_leftovers(cfg)
     name = profile("name")
-    if not name or name == "Alex Example":
+    if not name or (name == "Alex Example" if example is None else "[profile] name" in example):
         out("todo profile: set [profile] name, school, degrees, graduation and start_date in the config")
     else:
         out(f"ok  profile: {name}, {profile('school', '?')}, graduating {profile('graduation', '?')}, "
               f"start {profile('start_date', '?')}")
+    for what in example or []:
+        if what != "[profile] name":
+            out(f"todo example value: {what} is still the one from config.example.toml. Replace it with yours.")
     root = vault_root(args)
     out(f"ok  vault: {root}")
     for key in ("fact_sheet", "standard_answers", "companies", "people", "data", "runs", "resume_dir"):
@@ -3337,10 +3515,10 @@ def cmd_doctor(args):
     if PRENAMED_GLOB:
         pre = glob.glob(PRENAMED_GLOB)
         out(f"{'ok ' if pre else 'todo'} pre-named people files: {len(pre)} ({PRENAMED_GLOB})")
-    if HOME_NAME != "home region":
-        out(f"ok  home region: {HOME_NAME}, target share {round(HOME_SHARE * 100)}% of every shortlist")
-    else:
+    if HOME_NAME == "home region":
         out("todo home region: set [search] home_region and home_region_pattern (or set the share to 0)")
+    elif not any(f"[{sect}] {key}" in (example or []) for sect, key in HOME_KEYS):  # else a todo line is above
+        out(f"ok  home region: {HOME_NAME}, target share {round(HOME_SHARE * 100)}% of every shortlist")
     out(f"ok  LinkedIn note limit: {note_limit()} characters")
     for prot in CFG["paths"].get("protected") or []:
         out(f"ok  protected (never edited): {prot}")

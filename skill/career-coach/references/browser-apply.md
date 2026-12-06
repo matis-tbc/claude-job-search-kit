@@ -183,9 +183,10 @@ clicks Send. One profile at a time, only for people with a person note, a source
    textarea with the native value setter plus input and change events. The character counter updating
    confirms LinkedIn registered it. Stop before Send.
 4. **Note length:** 300 characters with Premium, 200 on a free account (`[linkedin]` in the config;
-   `cc.py check --kind note` enforces it). The limit is a ceiling, not a target: one or two lines that
-   name their thing and end on the ask ("Would you have 10 min to tell me X?") is the goal
-   (`writing-rules.md`). Free accounts get only a few personalized notes a month.
+   `cc.py check --kind note` enforces it). The limit is a ceiling, not a target. The goal is three short
+   parts under 200 characters: their thing (the hook), who the user is and why in half a line, and the ask
+   ("Would you have 10 min to tell me X?", or on a cold note one question about their thing). No bridge
+   in a note (`openers.md`). Free accounts get only a few personalized notes a month.
    If the regular invite page will not take a script value, use the `find` tool for the dialog's
    textbox, click that ref and type; the invite modal is often not reachable by `document.querySelector`.
 5. **Messages and InMail:** regular LinkedIn compose resists scripting; **Sales Navigator compose**

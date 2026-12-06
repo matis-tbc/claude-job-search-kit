@@ -6,8 +6,9 @@ bullet. They came from real feedback on drafts that did not work.
 The outreach sections were rewritten in December 2026. The reason is simple: people who get cold messages
 now get many AI-written ones, and they spot a templated or polished message in the first line and stop
 reading. Some say so. What works is a message that sounds like a person typed it, about one thing that is
-theirs, with the sender's own take. Where this file and older advice disagree, this file wins. The table at
-the end lists what changed.
+theirs, with one real proof that connects to it, and that tells a stranger in two lines who the sender is,
+why them, and what they want. Where this file and older advice disagree, this file wins. The table at the
+end lists what changed.
 
 ## Format
 
@@ -16,14 +17,19 @@ the end lists what changed.
   an em dash. `cc.py check` and every upsert refuse them.
 - No emojis. At most one exclamation point, usually none.
 - No "As a ..." openings. No flattery that could be sent to anyone.
-- Never: "I hope this message finds you well", "I came across your profile", "passionate", "excited to
-  connect", "pick your brain", "leverage", "synergy", "delve", "touch base", "circle back", "just
-  following up", "just checking in". `cc.py check` warns on these.
+- Never: "I hope this message finds you well", "I came across your profile", "caught my eye", "resonated
+  with me", "congrats on the round", "I'd love to learn more", "passionate", "excited to connect", "pick
+  your brain", "leverage", "synergy", "delve", "touch base", "circle back", "just following up", "just
+  checking in". `cc.py check` warns on these.
 
 ## Write it like a text
 
 Every note, message and email. Not form answers or essays: those can run longer and use full sentences.
 
+- **Four parts, in order:** the hook (their real, dated thing), the bridge (one Fact Sheet proof that
+  connects to it), who and why in half a line ("I'm a State CS and Econ senior looking at ops roles at
+  hardware startups"), and the ask. A connection note drops the bridge. Details and examples in
+  `openers.md`.
 - **Short sentences.** Fragments are fine. One idea per line.
 - **At most one comma per sentence**, usually none. No colon setups ("X is where Y gets real: ...").
   `cc.py check` warns at 3 or more commas or 28 or more words in one sentence, and on a colon setup.
@@ -32,17 +38,20 @@ Every note, message and email. Not form answers or essays: those can run longer 
 - **Proof said out loud, not as a resume bullet.** "I ran sponsorships for my school's robotics club"
   beats "Led corporate sponsorship strategy for the State Robotics Club for 2+ years, closing 12
   sponsors." Use a number only when it does real work, and not in every message.
-- **The user's own take, not a fact list.** Say what the user thinks about one thing they did, in one
-  plain sentence. Never explain their own company back to them: they know their launch better than you
-  do. The take is the user's opinion, never Claude's: before drafting, ask the user one question per
-  company ("What do you make of their second test site?"), or offer three short takes to pick from, and
-  use their answer in their words.
+- **A take only from the user, and only when it is real.** Never explain their own company back to them:
+  they know their launch better than you do. Never give a verdict on it either ("Bold call", "My bet is",
+  "the right call", "smart move": `cc.py check` warns). Before drafting, ask the user one question about
+  their own experience with the thing ("Have you run into this yourself?"). A real answer can become one
+  plain line in their words. No real answer, no take line. Most drafts need none: the hook and the bridge
+  carry the message.
 - **Every first-person claim is sourced.** "I ran X", "it came down to Y", "we cut Z": each traces to a
-  Fact Sheet row or a Story Bank story. If it does not, cut it. Never invent a detail to make a line land.
+  Fact Sheet row, a Story Bank story, or the user's own answer to the take question in this session, saved
+  to the person note with the draft (in the `why` text of the upsert JSON). If it does not, cut it. Never
+  invent a detail to make a line land.
 - **No hedges.** Not "I think", "I'd guess", "seems like", "looks like", "reads like", "must be",
   "I was wondering if", "just wanted to". Say it or cut it. Cut lines that carry no information: a
-  standalone "congrats on the round", trivia about the person's background, school details nobody
-  asked for.
+  standalone "congrats on the round", trivia about the person's background, school details beyond the
+  half-line who and why.
 - **No old template frames.** "What I find interesting about", "To me the", "gets real", "is the kind
   of ... I want", "is the seat I want", "sits between", "the stretch of". These read as generated.
   `cc.py check` warns on them. When one of the user's own lines stops working, add it to `[writing]
@@ -54,8 +63,8 @@ Draft it so the user can send it without trimming.
 
 - **Email body:** 2 to 4 short lines, about 50 to 120 words.
 - **LinkedIn message:** 60 to 100 words.
-- **Connection note:** one or two lines is fine. The 200 or 300 character limit is a ceiling, not a
-  target. A short note that names their thing beats a padded one.
+- **Connection note:** hook, who and why, ask, under 200 characters even with Premium. The 200 or 300
+  character limit is a ceiling, not a target. A short note that names their thing beats a padded one.
 - **Text:** 1 to 3 short lines.
 - **Calendar invite:** title like `Alex + Jordan`, description one line, no greeting, no sign-off.
 - No thank-you filler, and no "X connected us" when they already know.
@@ -63,25 +72,36 @@ Draft it so the user can send it without trimming.
 
 ## The ask
 
-One clean sentence, and it is the last one: **"Would you have 10 min to <tell me X>?"** X is specific to
-the person: "tell me how your ops team splits time between the two sites", "tell me what the BDR role in
-Chicago owns in its first 90 days". Use 15 min for a path-and-advice ask: "Would you have 15 min to tell
-me how you went from consulting to running ops?"
+One clean sentence, and it is the last one. Which ask depends on the path:
 
-- Never: "Open to a call sometime?", "10 min sometime?", "Got 10 min?", "Happy to hop on", a line
-  saying a time works for you (of course it does, you are asking), "Would love to connect", "Open to
-  connecting?", coffee offers, a sign-off line after the ask.
+- **Warm paths, accepted connections and LinkedIn messages:** "Would you have 10 min to <tell me X>?" X is
+  specific to the person: "tell me how your ops team splits time between the two sites", "tell me what the
+  BDR role in Chicago owns in its first 90 days". Use 15 min for a path-and-advice ask: "Would you have 15
+  min to tell me how you went from consulting to running ops?"
+- **A cold email or a cold connection note** may instead end on one question about their named thing that
+  can be answered in a sentence: "Who decides what gets tested at the new site first?" No time or meeting
+  request, nothing about the user's fit ("Would I be a fit?"), and no job ask before the application phase.
+  Either ask passes the review.
+
+Rules for both:
+
+- Never: "Open to a call sometime?", "10 min sometime?", "Got 10 min?", "Happy to hop on", "Any advice?",
+  "Do you have time?", "Could we chat?", a line saying a time works for you (of course it does, you are
+  asking), "Would love to connect", "Open to connecting?", coffee offers, a sign-off line after the ask.
 - A referral ask names the req plainly: "Would you be OK referring me for the Business Operations
   Associate role?"
 - Exactly one ask. `cc.py check` warns when a note, message or email does not end on a question, and on
   the weak asks above. A time ask ("10 min") is not read as a claim about the user.
+- Across a batch, the asks differ. `cc.py check --batch` warns when more than half of them start with the
+  same 4 words after "Would you have 10 min to".
 
 ## Each message has its own angle
 
 - **Vary the opening move:** a question, your reason for writing, a plain observation, a shared link
   (same school, same club, same old employer). Examples in `openers.md`.
-- **No shared skeleton across a batch.** No line, opening, subject or ask repeated across drafts.
-  `cc.py check --batch` flags them.
+- **No shared skeleton across a batch.** No line, opening, subject or ask repeated across drafts, and no
+  most-of-the-batch pattern (asks that start alike, subjects that start with the same word). The half-line
+  who and why is the one line that may read alike. `cc.py check --batch` flags the rest.
 - **Two people at one company get different questions.**
 - If it could go to another company with the name swapped, rewrite the opening.
 - **When the user admires the person**, build the message on that person's path and ask to learn how
@@ -102,8 +122,10 @@ me how you went from consulting to running ops?"
 
 A short phrase about their thing: "Your second test site", "Selling to utilities twice". Never about the
 user ("From a State University senior", "Seeking opportunities", "Introduction"). "Fellow <school> grad,
-<company> question" only for real alumni. Each email in a batch gets its own subject. When a draft starts
-with a `Subject:` line, `cc.py check` warns on a long subject or one about the user.
+<company> question" only for real alumni. Each email in a batch gets its own subject, and they do not all
+start the same way ("Your ..." on every one reads as a template). When a draft starts with a `Subject:`
+line, `cc.py check` warns on a long subject or one about the user, and `check --batch` warns when more than
+half the subjects start with the same word.
 
 ## Who gets which message
 
@@ -150,7 +172,13 @@ the user says they are editing a draft themselves, stop updating it and give rep
 When offering meeting times, check the user's calendar for real gaps and convert to the other person's
 time zone.
 
-## Proof: one, said plainly
+## Proof: one bridge, said plainly
+
+The proof in a message or email is a bridge: one fact from a real Fact Sheet row that connects to the hook.
+A new test site connects to "I built a tracking tool at my internship"; a first utility customer connects
+to "I closed 12 corporate sponsors for our robotics club." Pick a hook that matches a real proof, or leave
+the bridge out. Never stretch a claim to fit the hook. A proof that has nothing to do with the hook reads as
+a pasted line.
 
 For BD, sales and partnerships outreach, the proof should show scale and relevance at once, said the way
 the user would say it out loud: "I ran sponsorships for our robotics club and closed 12 sponsors." Do not
@@ -232,8 +260,8 @@ person. Start with "Hi <first name>," (or "Hey" for a peer, an alum or someone t
 ## Before you hand a draft over
 
 Run the review in SKILL.md ("Review before handing over") on every draft and every batch: `cc.py check`
-per draft, `cc.py check --batch` across the batch, then the seven-question read as the recipient. Hand over
-only drafts that pass.
+per draft, `cc.py check --batch` across the batch, then the eight-question read as the recipient. Hand over
+only drafts that score 8 of 8.
 
 ## What changed in December 2026
 
@@ -243,11 +271,12 @@ says otherwise, follow this table.
 | Before (Nov 2026) | Now |
 |---|---|
 | Open with "What I find interesting about X is ..." or "To me, ..." | Say the take plainly, in your own words. Those frames are flagged as AI-sounding (outreach only; an essay may still open with a take) |
-| Ask: "Would you have 10 minutes for a call on X?" | "Would you have 10 min to <tell me X>?", or 15 min for path and advice |
-| Connection notes: aim for 250 to 300 characters with Premium; `check` warned on short notes | The limit is a ceiling. One line is fine, and `check` no longer warns on short notes |
+| Ask: "Would you have 10 minutes for a call on X?" | "Would you have 10 min to <tell me X>?", or 15 min for path and advice. Since Dec 6, a cold email or note may end on one question about their thing instead |
+| Connection notes: aim for 250 to 300 characters with Premium; `check` warned on short notes | The limit is a ceiling. A short note is fine, and `check` no longer warns on short notes |
 | Proof as the resume line, with the number | Proof said out loud; a number only when it does real work |
 | Polished, complete sentences | Write it like a text: short sentences, one comma at most, normal capitals |
-| Claude supplies the take on the company | The user supplies it: Claude asks, or offers three options to pick from |
+| Claude supplies the take on the company | Claude asks the user one question about their own experience with the thing. No real answer, no take line. Never a verdict on their company |
+| Their news, a one-line verdict, a proof, the ask | Since Dec 6: hook, a bridge from one Fact Sheet row that connects to the hook, who and why in half a line, the ask. A connection note drops the bridge |
 | One opener structure reused across a batch | A different opening move per person; `check --batch` flags shared lines |
 | Day-3 email: "My resume is attached" | No attachment or link in a first email; the resume is already in with the application |
 | Messages 60 to 90 words, emails under 120 | Message 60 to 100 words; email body 2 to 4 short lines, 50 to 120 words |

@@ -88,7 +88,8 @@ Read the config file `doctor` prints once per session; it holds the profile, lan
 phases and LinkedIn note limit you rank and write with.
 
 `doctor` prints the **search phase** from the config's `[[phases]]`, which decides what an opener asks
-for (see `references/openers.md`). A role with an open req always gets the application ask.
+for (see `references/openers.md`). A role with an open req always gets the application ask, whatever the
+phase or the path; the cold question ask is only for when there is no open req.
 
 If WebSearch is a deferred tool in this session, load it first with ToolSearch (`select:WebSearch`).
 
@@ -96,7 +97,9 @@ If WebSearch is a deferred tool in this session, load it first with ToolSearch (
 
 1. `cc.py init --vault-path "<folder>"` writes `~/.config/job-search-kit/config.toml` (never
    overwrites). Ask the user for each `[profile]` and `[search]` value and edit the file with them.
-   Do not invent values; leave a field empty rather than guess.
+   Do not invent values; leave a field empty rather than guess. `cc.py doctor` flags the main values
+   still copied from the example (name, school, voice samples, alumni, proofs, lanes, home city and
+   region).
 2. `cc.py setup` creates the folders, copies the templates (Fact Sheet, Standard Answers, Application
    Tracker, Next Session, Connectors, Story Bank, and reference copies of the Company, Person, Form
    Prep and Apply Loop Batch notes plus the cover-letter `.tex`) and seeds `Data/ats.tsv` with public
@@ -134,7 +137,7 @@ most one company whose only signal is a job posting for every 4 on the list.
 
 | The user says | Mode | What you do |
 |---|---|---|
-| "what got posted this week", "sweep", "all the new BD / bizops jobs" | **sweep** | `cc.py sweep --days 7` over every board in `Data/ats.tsv`; vet and shortlist by fit, then per role: resume file, `cc.py questions` answers, 1 or 2 people with drafts, one run note |
+| "what got posted this week", "sweep", "all the new BD / bizops jobs" | **sweep** | `cc.py sweep --days 7` over every board in `Data/ats.tsv` (business titles only; for engineering roles run `cc.py jobs --company X --all` per company); vet and shortlist by fit, then per role: resume file, `cc.py questions` answers, 1 or 2 people with drafts, one run note |
 | "find me roles", "career scan", "who's hiring" | **scan** | Steps 1 to 4 for 8 to 12 companies (or the number named) |
 | "who should I reach out to at X" | **people** | Steps 5 to 6 for X |
 | "draft openers for X / for Jane" | **openers** | Step 7 |
@@ -180,7 +183,9 @@ stated years over a board's "entry level" label. Record skips with the reason.
 
 Sweep mode: `cc.py sweep --days 7` reads every board at once, keeps the configured families, US roles
 (unless `us_only = false`) and at most `max_years`, and drops talent, legal, launch and other
-non-business titles (`--loose` keeps them). Add a company by running `jobs --company X --careers-url
+non-business titles (`--loose` keeps them). Sweep keeps business titles only: engineering roles are
+filtered out. For an engineering user, run `cc.py jobs --company X --all` per company, which lists every
+open role, and vet by hand. Add a company by running `jobs --company X --careers-url
 ...` once; it caches the board. `cc.py questions --ats greenhouse:<slug> --id <id>` prints a form.
 
 ### 4. Score, write company notes
@@ -202,14 +207,23 @@ senior. When the best path is an intro, the person record gets `via: <connector>
 without a source.
 
 ### 7. Draft openers and answers
-Follow `references/writing-rules.md` and `references/openers.md`. **First ask the user for their take**
-on each company: one short question per company ("What do you make of their second test site?"), or three
-short takes to pick from. The take in the draft is the user's opinion in their words, never Claude's. Then
-write it like a text: that take on one dated, real thing the company did (not a list of facts), one proof
-point from `cc.py facts` said out loud, and one closing ask, "Would you have 10 min to <tell me X>?". Each person gets their own
-opening move and question. Write a connection note (one or two lines; the config's note limit is a
-ceiling) and a message (60 to 100 words), plus an email only if asked and a sourced address exists (2
-to 4 short lines, no links or attachments). Then run the review below before anything is handed over.
+Follow `references/writing-rules.md` and `references/openers.md`. Write it like a text, in four parts:
+the **hook** (one dated, real thing the company did, named exactly), a **bridge** (one proof from a real
+`cc.py facts` row that connects to the hook, said out loud), **who and why** in half a line ("I'm a State
+CS senior graduating in May, looking at ops roles at hardware startups"), and **the ask**. Pick a hook that
+matches a real proof, or leave the bridge out; never stretch a claim to fit. A connection note drops the
+bridge: hook, who and why, ask, under 200 characters.
+
+**Takes come from the user, not from Claude.** Before drafting, ask the user one question about their own
+experience with the thing ("Have you run into this yourself?"). A real answer can become one plain line in
+their words. No real answer, no take line. Never a verdict on their company ("Bold call", "My bet is").
+
+The ask is "Would you have 10 min to <tell me X>?" on warm paths, accepted connections and LinkedIn
+messages. A cold email or cold note may instead end on one question about their thing that can be answered
+in a sentence: no time or meeting request, nothing about the user's fit, no job ask before the application
+phase. An open req beats both: it always gets the application ask (`openers.md`). Each person gets their own opening move and question. Write a connection note and a message (60 to
+100 words), plus an email only if asked and a sourced address exists (2 to 4 short lines, no links or
+attachments). Then run the review below before anything is handed over.
 Form answers and essays go through `cc.py check --strict --kind answer`. The upsert runs the same check.
 Essays and "why us" answers: written in full from the Story Bank, a different story per question,
 each ending with a lesson tied to the company. No brackets left. The user reads them before Submit.
@@ -220,32 +234,37 @@ Run this on every draft and every batch before the user sees it, and on every te
 save. A draft that fails any part is rewritten, not handed over with a caveat.
 
 1. **Lint each draft.** `cc.py check --kind note|message|email --allow '<sourced company number>'`. Fix
-   every ERROR. Treat a voice WARN (old frame, weak ask, hedge, commas, long sentence, colon setup,
-   capitals, who sent you) as a rewrite, not a judgment call.
+   every ERROR. Treat a voice WARN (old frame, verdict, weak ask, hedge, stock phrase, commas, long
+   sentence, colon setup, capitals, who sent you) as a rewrite, not a judgment call.
 2. **Compare the batch.** Put the drafts in one scratchpad file, each under a `=== Name, Company` line
-   (or one file per draft in a folder), and run `cc.py check --batch <path> --kind <kind>`. Fix every
-   ERROR (the same ask, the same first sentence) and every shared opening, subject or phrase.
+   (or one file per draft in a folder), and run `cc.py check --batch <path> --kind <kind>`. A mixed batch
+   can label each draft's kind (`=== Ines, Quillmoor [note]`); a draft that starts with a `Subject:` line
+   and has no label is checked as an email. Fix every
+   ERROR (the same ask, the same first sentence) and every shared opening, subject or phrase, and asks or
+   subjects that start alike across most of the batch. The half-line who and why may read alike; the
+   check leaves it out.
 3. **Read it as the recipient**: someone who gets about 20 AI-written messages a day, reading on a phone
    between meetings. Score each draft yes or no:
 
 | # | Question | Yes looks like |
 |---|---|---|
 | 1 | Specific to them? | Names their exact thing; could not go to another company with the name swapped |
-| 2 | Their own take? | One plain sentence of what the user thinks, not facts the recipient already knows |
-| 3 | One proof, said plainly? | One fact from `cc.py facts`, the way the user would say it out loud |
-| 4 | One ask? | The last sentence, "Would you have 10 min to <tell me X>?", with X specific |
+| 2 | If there is a take, is it the user's own? | No take passes. A take is one plain line from the user's own answer, never Claude's verdict on their company |
+| 3 | At most one proof, and it connects? | One fact from `cc.py facts` that connects to the hook, said the way the user would say it out loud. A note has none, and passes |
+| 4 | One ask? | The last sentence: "Would you have 10 min to <tell me X>?" with X specific, or on a cold email or note, one question about their thing that can be answered in a sentence |
 | 5 | Reads like a text? | Short sentences, normal capitals, nothing a person would not type |
-| 6 | Under length? | Note one or two lines; message 60 to 100 words; email 2 to 4 short lines |
-| 7 | Every claim sourced? | Each first-person claim ("I ran X", "it came down to Y") traces to a Fact Sheet row or a Story Bank story; anything else is cut, never invented |
+| 6 | Under length? | Note under 200 characters; message 60 to 100 words; email 2 to 4 short lines |
+| 7 | Every claim sourced? | Each first-person claim ("I ran X", "it came down to Y") traces to a Fact Sheet row, a Story Bank story, or the user's own answer to the take question in this session, saved to the person note with the draft (in the `why` text of the upsert JSON); anything else is cut, never invented |
+| 8 | Would a stranger know in two lines who you are, why them, and what you want? | The hook says why them, the half-line who and why says who, the ask says what |
 
-Pass is 7 of 7. Rewrite the failing part and score again until every draft passes. Put the scores in the
+Pass is 8 of 8. Rewrite the failing part and score again until every draft passes. Put the scores in the
 batch note (the Apply Loop Batch template has the table) and hand over only drafts that passed, with one
-line per draft: "7/7, batch clean".
+line per draft: "8/8, batch clean".
 
 **Templates are a ceiling, not a target.** When the user asks to save a template, fill it for 2 or 3 real
 people and run all three steps on the results. Keep only what passes. A template caps the parts and the
 length and never pads to fill them. Keep at most one fixed line (say, the "I applied for X" line of a
-follow-up, reworded per person) and leave the opening, the take and the ask blank for each person.
+follow-up, reworded per person) and leave the hook, the bridge and the ask blank for each person.
 
 ### 8. Log and report
 Write a run log with `cc.py log-run --mode <mode> --body-file <md>`: queries, companies kept and dropped
@@ -281,8 +300,12 @@ to the company note's Applications block, moves `status` to `applied` (never bac
 come from one cadence table in `cc.py` (`CADENCE`): referral asked 3 days, applied with no named human
 3, note not accepted 7, application 10, withdraw a pending request 14, second touch 24, follow-up email 3 days after the later
 of the touch and the application (`applied-email`), second contact 7 days after that email
-(`email-sent`). `mark --person X --outreach sent` sets `next_touch`; `--event <name>` picks another row;
-`--email sent` sets it 7 days out. `cc.py loop` shows per person where each role stands; `cc.py due`
+(`email-sent`), and a reply 7 (`replied`: the day to check a call got booked; answer the reply right away).
+`mark --person X --outreach sent` sets `next_touch`; `--event <name>` picks another row; `--email sent`
+sets it 7 days out; logging a reply (`--replied-via` or `--outreach replied`) sets it from `replied`, but
+never earlier than a date already there. `--outreach meeting` keeps the date (the loop says: prep, then
+the thank-you the same day with `--event interview`). `--next-touch` beats all of them. For someone who
+replied, a `next_touch` before `replied_on`, or the spent cold nudge, counts as 7 days after the reply. `cc.py loop` shows per person where each role stands; `cc.py due`
 includes its EMAIL DUE and NOTE FIRST rows. `cc.py import-tracker
 --dry-run` prints the `applied` calls the Application Tracker implies; run them only after a yes.
 

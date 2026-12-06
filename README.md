@@ -1,4 +1,6 @@
-# claude-job-search-kit
+# Claude J\*b Search Kit
+
+The repo name stays `claude-job-search-kit` (GitHub names cannot hold an asterisk).
 
 A Claude Code skill that runs a new-grad or early-career job search out of a folder of markdown notes.
 It sweeps public job boards for fresh roles, finds the right people to contact (with a source for every
@@ -10,18 +12,35 @@ apply, and measures what gets replies.
 
 ## What's new (Dec 2026)
 
-Cold messages that read as templated or AI-written get ignored, and recipients say so. This update rewrites
-the outreach rules around that and adds tools that catch it before you send.
+**Dec 6.** Messages now tell a stranger who you are, and nothing in them is Claude's opinion.
+
+- **A new message shape:** their real, dated thing (the hook), one Fact Sheet proof that connects to it
+  (the bridge), who you are and why in half a line, and the ask. A connection note drops the bridge.
+- **Takes come from you.** Claude asks one question about your own experience with their thing instead of
+  offering takes. `check` warns on verdicts like "bold call" and "smart move".
+- **The ask fits the path.** A cold email or note may end on one question about their thing instead of
+  the 10 min ask.
+- **`check` catches more** stock lines ("caught my eye", "congrats on the") and weak asks ("any advice"),
+  and `check --batch` warns when most asks or most subjects in a batch start the same way.
+- **Fixes:** a logged reply no longer shows as overdue and never pulls a date you set earlier, `doctor`
+  lists config values still copied from the example, and the update copies only after a clean `git pull
+  --ff-only` (clones from before 11/18 move aside and re-clone, see step 2 below).
+- **`check --batch` takes mixed batches:** end a label with `[note]`, `[message]` or `[email]`, and a draft
+  with a `Subject:` line counts as an email.
+- Engineering roles: `jsk jobs --company X --all` (the sweep keeps business titles only).
+
+**Earlier in December.** Cold messages that read as templated or AI-written get ignored, and recipients say
+so. That update rewrote the outreach rules around it and added tools that catch it before you send.
 
 - **Write it like a text.** Short sentences, at most one comma each, proof said the way you would say it
-  out loud, normal capitals. The ask is one sentence: "Would you have 10 min to <tell me X>?" Limits are
-  ceilings now: a one-line connection note is fine. The full list, and which older advice it replaces, is
-  in `references/writing-rules.md`.
-- **Your take, not Claude's.** Before drafting, Claude asks you what you think about each company (or
-  gives you three short options to pick from). Every claim about you must come from your Fact Sheet or
-  Story Bank.
+  out loud, normal capitals. The ask is one sentence, last: "Would you have 10 min to <tell me X>?", or on
+  a cold email or note one question about their thing. Limits are ceilings now: a short connection note is
+  fine. The full list, and which older advice it replaces, is in `references/writing-rules.md`.
+- **Your take, not Claude's.** Claude asks you one question about your own experience with their thing,
+  and a draft carries a take only when you have a real one. Every claim about you must come from your Fact
+  Sheet or Story Bank.
 - **A review step before anything is handed to you.** Claude lints every draft, compares the whole batch,
-  then scores each draft on seven questions the way a busy recipient would read it. Saved templates get the
+  then scores each draft on eight questions the way a busy recipient would read it. Saved templates get the
   same review.
 - **`jsk check` catches more:** old template frames, weak asks ("Open to a call sometime?"), hedges, stock
   phrases, no-name greetings, links or attachments in a first email, sentences with 3+ commas or 28+ words,
@@ -56,14 +75,32 @@ overwrites the installed skill files, so step 1 finds any you edited yourself.
 
    Each file listed differs between your clone and your install. If you edited one, copy it aside now. (If
    the first line just cloned the kit, the list also includes this update's changes.)
-2. **Pull and copy.**
+2. **Pull and copy.** The `&&` means the copy runs only if the pull worked.
 
    ```bash
-   cd ~/claude-job-search-kit && git pull
-   cp -R ~/claude-job-search-kit/skill/career-coach/. ~/.claude/skills/career-coach/   # note the /. at the end
+   cd ~/claude-job-search-kit && git pull --ff-only &&
+     cp -R ~/claude-job-search-kit/skill/career-coach/. ~/.claude/skills/career-coach/   # note the /. at the end
    ```
 
-3. **Check.** Every line of `doctor` should read ok or todo, and the tests should end in OK.
+   If the pull fails (clones from before 11/18 do), move the old clone aside and clone again. First look
+   for anything of yours in it. The first command lists files you changed, the second lists commits that
+   are not on GitHub (on a clone from before 11/18 that includes the old history, which is expected):
+
+   ```bash
+   cd ~/claude-job-search-kit && git status --short && git log @{u}.. --oneline
+   ```
+
+   If either shows something you wrote yourself, copy it out. Then move the clone aside, clone again and
+   copy (the copy runs only if the clone worked). Delete the `.old-` folder once the update works.
+
+   ```bash
+   cd ~ && mv ~/claude-job-search-kit ~/claude-job-search-kit.old-$(date +%F)
+   git clone https://github.com/matis-tbc/claude-job-search-kit ~/claude-job-search-kit &&
+     cp -R ~/claude-job-search-kit/skill/career-coach/. ~/.claude/skills/career-coach/
+   ```
+
+3. **Check.** Every line of `doctor` should read ok or todo, and the tests should end in OK. A `todo
+   example value` line names a config value still copied from the example: replace it with yours.
 
    ```bash
    python3 -I ~/.claude/skills/career-coach/scripts/cc.py doctor
@@ -105,10 +142,16 @@ Update my claude-job-search-kit install to the latest version. Stop and show me 
    Then run `diff -rq -x __pycache__ ~/claude-job-search-kit/skill/career-coach ~/.claude/skills/career-coach`
    and tell me which files differ before you change anything. If any look like my own edits, copy them
    to ~/claude-job-search-kit-backup first.
-2. Run `git pull` in ~/claude-job-search-kit, then
+2. Run `git pull --ff-only` in ~/claude-job-search-kit and, only if it succeeds,
    `cp -R ~/claude-job-search-kit/skill/career-coach/. ~/.claude/skills/career-coach/`.
+   If the pull fails (clones from before 11/18 do), run `git status --short` and
+   `git log @{u}.. --oneline` in ~/claude-job-search-kit and show me the output. Then ask me before
+   moving it aside with `mv ~/claude-job-search-kit ~/claude-job-search-kit.old-$(date +%F)`. After I say
+   yes, move it, then run `git clone https://github.com/matis-tbc/claude-job-search-kit ~/claude-job-search-kit
+   && cp -R ~/claude-job-search-kit/skill/career-coach/. ~/.claude/skills/career-coach/`.
 3. Run `python3 -I ~/.claude/skills/career-coach/scripts/cc.py doctor` and
-   `python3 -I ~/.claude/skills/career-coach/scripts/test_cc.py`. Tell me if anything fails.
+   `python3 -I ~/.claude/skills/career-coach/scripts/test_cc.py`. Tell me if anything fails, and list
+   any `todo example value` lines so I can replace those config values.
 4. Ask me whether to refresh the Person note and Apply Loop Batch templates in my vault (delete them in
    Templates/, then run cc.py setup) and whether to add a [writing] block with burned_phrases to my config.
 5. Show me any `alias cc=` line in ~/.zshrc, ~/.bashrc or ~/.bash_profile and remove it after I say yes.
@@ -124,8 +167,8 @@ Update my claude-job-search-kit install to the latest version. Stop and show me 
 ### Using the review step and the diagnosis
 
 - **Before you send anything:** say "review these drafts" (or paste your own template and say "review my
-  template"). Claude runs `jsk check` on each draft, `jsk check --batch` on the set, and the seven-question
-  recipient read, rewrites until each draft scores 7/7, then hands them over. By hand:
+  template"). Claude runs `jsk check` on each draft, `jsk check --batch` on the set, and the eight-question
+  recipient read, rewrites until each draft scores 8/8, then hands them over. By hand:
 
   ```bash
   jsk check --kind email --file draft.txt          # one draft
@@ -275,9 +318,9 @@ Say these to Claude. The CLI line is what Claude runs, or what you can run yours
 |---|---|---|---|
 | 0. Start | "where am I" or "brief me" | Live loops, people who replied, the next steps ranked | `jsk brief` |
 | 1. What's due | "what's due" or "run the apply loop" | Follow-ups due today: whose day-3 email is due, who needs a LinkedIn note first, what you applied to cold | `jsk loop --due --days 3`, `jsk due` |
-| 2. Find roles | "what got posted this week" | Sweeps 138 public job boards for business roles posted in the last 7 days asking for at most 2 years, then vets and ranks them | `jsk sweep` |
+| 2. Find roles | "what got posted this week" | Sweeps 138 public job boards for business roles posted in the last 7 days asking for at most 2 years, then vets and ranks them. Engineering roles: every open role at one company | `jsk sweep`, `jsk jobs --company X --all` |
 | 3. Find people | "who should I reach out to at Acme" | Warm paths first, then the manager who owns the team, each with a source URL | `jsk warm --company Acme` |
-| 4. Draft | "draft openers for Jane" | A connection note and a message written like a text: your take on one dated thing the company did, one verified fact said plainly, and "Would you have 10 min to <tell me X>?". Reviewed before you see it | `jsk check --kind note`, `jsk check --batch` |
+| 4. Draft | "draft openers for Jane" | A connection note and a message written like a text: their dated thing, one verified fact that connects to it, who you are and why in half a line, and the ask ("Would you have 10 min to <tell me X>?", or a cold question about their thing). The note skips the fact. Reviewed before you see it | `jsk check --kind note`, `jsk check --batch` |
 | 5. Apply | "prep the form", then "fill it" | Live form questions (transcript-required roles flagged), answers, essays, cover letter; Chrome fills up to 5 tabs and stops before Submit | `jsk questions` |
 | 6. Log | "sent Jane a note", "I applied to Acme" | Records the send, the channel and the application, checks your inbox for the confirmation, sets follow-up dates | `jsk mark`, `jsk applied` |
 | 7. Weekly | "what's working" | Reply, accept and screen rates by week, channel, person kind, proof point, opening move and variant; who has gone cold | `jsk metrics`, `jsk stale` |
@@ -289,7 +332,7 @@ jsk mark --person "Jane Doe" --outreach sent --channel note --variant question-o
 jsk mark --person "Jane Doe" --accepted                           # she accepted
 jsk applied --company "Acme" --role "BizOps Associate" --resume "Resume.pdf"
 jsk mark --person "Jane Doe" --email sent                         # sent the day-3 follow-up email
-jsk mark --person "Jane Doe" --outreach replied --replied-via email
+jsk mark --person "Jane Doe" --replied-via email                 # she replied: answer now; next touch in 7 days
 ```
 
 The full cycle, with timings and the email template, is in `skill/career-coach/references/apply-loop.md`.
@@ -318,6 +361,8 @@ vault, not from an old chat.
 | `vault not found at ...` | Run `jsk setup` (it creates the folder), or fix `[paths] vault` in the config |
 | `config ... could not be read` on Python 3.9 or 3.10 | The fallback parser reads a subset of TOML: keep arrays on one line and quote every string |
 | `doctor` shows `todo profile` | `[profile] name` is still the example. Replace every example value in the config |
+| `doctor` shows `todo example value` | That config value is still the one from `config.example.toml`. Replace it with yours |
+| `sweep` shows no engineering roles | By design: it keeps business titles only. Run `jsk jobs --company "Acme" --all` for every open role at one company |
 | `check` refuses a number about you | Mark its Fact Sheet row `verified` or `decided`, or drop the number. Company numbers you cite: `--allow '$140M'` |
 | `sweep` finds nothing | Run `jsk doctor --net` to test the board APIs; try `jsk sweep --days 30`; add your own boards with "add Acme's job board" |
 | `clang: error: no input files` after typing `cc ...` | `cc` is the system C compiler. The kit's shortcut is `jsk`: run the alias line from the Quickstart again (it lasts one terminal), or add it to `~/.zshrc` |
@@ -351,7 +396,8 @@ claude-job-search-kit/
 - `cc.py` reads Greenhouse, Lever, Ashby and BambooHR boards. Workday, Oracle, Eightfold, Rippling and
   custom career pages are checked by hand or in the browser.
 - The sweep keeps business roles (ops, BD, finance, PM, go-to-market). Engineering roles are filtered
-  out by design; edit `FAMILIES` and `EXCLUDE` in `cc.py` if you want them.
+  out by design. Use `jsk jobs --company X --all` to list every open role at a company, or edit
+  `FAMILIES` and `EXCLUDE` in `cc.py`.
 - The number checker is good but not context-perfect: a verified number reused for a different claim
   can pass. Read every claim in context before you send it.
 - The seed boards lean toward hardware, energy, space, robotics and AI startups. Add your own sectors.
