@@ -31,13 +31,13 @@ This is the format `cc.py upsert-person` writes. You never need to copy it by ha
 ### Opener drafts (2026-11-01, phase: relationship)
 Hook: opened a second test site (2026-10-20, https://example.com/news/test-site)
 
-**LinkedIn connection note** (268 chars):
+**LinkedIn connection note** (150 chars):
 
-> Hi Jordan, what I find interesting about the second test site is that field testing starts before the factory is done, so ops runs two schedules at once. I closed 12 corporate sponsors for our robotics club. Would you have 10 minutes for a call on how your team hires?
+> Hi Jordan, saw Acme is field testing at the second site before the plant is done. Bold call. Would you have 10 min to tell me how your ops team hires?
 
-**LinkedIn message** (68 words):
+**LinkedIn message** (65 words):
 
-> Hi Jordan, what I find interesting about the second test site is that it puts field testing ahead of the factory build, which makes planning the hard part. That is the work I want after I finish at State University in May. I led sponsorships for our robotics club and closed 12 corporate sponsors. Would you have 10 minutes for a call on how your operations team hires?
+> Hi Jordan, thanks for connecting. Testing at the second site before the plant is done is the fast way to find what breaks. I finish at State University in May and want to do ops at a hardware startup. I ran sponsorships for my school's robotics club. Would you have 10 min to tell me how your ops team splits time between the two sites?
 <!-- /cc:career -->
 
 ## Notes

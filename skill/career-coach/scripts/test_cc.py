@@ -214,8 +214,8 @@ class CCTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         self.assertIn("WARN", r.stdout)
         r = self.run_cc("check", "--allow", "$140M",
-                        stdin="Congrats on the $140M raise. Would you have 10 minutes for a call on hiring?")
-        self.assertIn("ok", r.stdout)
+                        stdin="Congrats on the $140M raise. Would you have 10 min to tell me how hiring changes now?")
+        self.assertEqual(r.stdout.strip().splitlines()[-1], "ok", r.stdout)
 
     def test_check_strict_makes_unknown_numbers_errors(self):
         r = self.run_cc("check", "--strict", "--kind", "answer", stdin="I served 35+ clients.")
@@ -433,9 +433,10 @@ class CCTest(unittest.TestCase):
         write_config(cfg, self.v)
         text = open(cfg).read().replace("premium = false", "premium = true")
         open(cfg, "w").write(text)
-        short = "Hi Sam, the new test site is a smart move. Would you have 10 minutes for a call on hiring?"
+        short = "Hi Sam, the new test site is a smart move. Would you have 10 min to tell me how your team hires?"
         out = self.run_cc("check", "--kind", "note", stdin=short, config=cfg).stdout
-        self.assertIn("aim for 250 to 300", out)
+        self.assertNotIn("aim for", out)  # limits are ceilings, not targets: a short note is fine
+        self.assertEqual(out.strip().splitlines()[-1], "ok", out)
         out = self.run_cc("check", "--kind", "note", stdin="Hi Sam, open to connecting.", config=cfg).stdout
         self.assertIn("does not end on a question", out)
         out = self.run_cc("check", stdin="Hi Sam, it seems like the new site is big. Would you have 10 minutes?").stdout
@@ -531,8 +532,9 @@ class CCTest(unittest.TestCase):
         self.assertEqual(cc.infer_proof("No proof here."), "none")
         cfg["proofs"] = []
         self.assertEqual(cc.infer_proof("I closed 31 sponsors."), "none")
-        self.assertEqual(cc.infer_style("Hi Jo, what I find interesting about X is Y."), "my-take")
-        self.assertEqual(cc.infer_style("Hi Jo, congrats on the round."), "fact-hook")
+        self.assertEqual(cc.infer_style("Hi Jo, what I find interesting about X is Y. Would you have 10 min?"),
+                         "old-frame")
+        self.assertEqual(cc.infer_style("Hi Jo, congrats on the round. Would you have 10 min?"), "observation")
 
     def test_lint_flags_bad_channel(self):
         self.company()
@@ -649,7 +651,7 @@ class CCTest(unittest.TestCase):
         self.assertEqual(cc.sent_text({"channel": "inmail", "_career": blk}), "Congrats on B?")
         self.assertEqual(cc.sent_text({"channel": "email", "_career": blk}), "Email text?")
         self.assertEqual(cc.sent_text({"_career": ""}), "")
-        self.assertEqual(cc.infer_style("Feel free to reach out to me anytime."), "fact-hook")
+        self.assertEqual(cc.infer_style("Feel free to reach out to me anytime."), "ask-only")
 
     def test_questions_prints_transcript_flag(self):
         cc = load_cc()
@@ -721,7 +723,7 @@ class CCTest(unittest.TestCase):
         self.assertEqual(cc.min_years("You have 5+ years of experience in finance"), 5)
         self.assertEqual(cc.min_years("2-4 years of relevant work experience. 10 years of operations exp"), 2)
         self.assertIsNone(cc.min_years("We were founded 3 years ago."))
-        self.assertNotIn("lunar", cc.slug_guesses("Lunar Outpost"))
+        self.assertNotIn("orbit", cc.slug_guesses("Orbit Foundry"))  # never just the first word
 
     def test_classify_titles_and_home_region(self):
         cc = load_cc()
@@ -734,6 +736,1030 @@ class CCTest(unittest.TestCase):
         self.assertEqual(cc.classify_title("2027 Early Career Business Operations")[1], "entry")
         self.assertTrue(cc.classify_title("Chief of Staff", "Chicago, IL")[2])
         self.assertFalse(cc.classify_title("Chief of Staff", "Austin, TX")[2])
+
+
+    # writing rules (Dec 2026): write it like a text
+    def premium_cfg(self, extra_replace=None):
+        cfg = os.path.join(self.tmp.name, "premium.toml")
+        write_config(cfg, self.v)
+        text = open(cfg).read().replace("premium = false", "premium = true")
+        for old, new in (extra_replace or {}).items():
+            text = text.replace(old, new)
+        open(cfg, "w").write(text)
+        return cfg
+
+    def test_check_old_frames_commas_and_long_sentences(self):
+        text = ("Hi Sam, what I find interesting about the new line is that it gets real fast. "
+                "We closed sponsors, ran events, built the site, and kept the budget. "
+                "This sentence keeps going with one more clause and then another one after that until nobody reading "
+                "it on a phone between two meetings would still be following along. "
+                "Would you have 10 min to tell me how the line came together?")
+        out = self.run_cc("check", stdin=text).stdout
+        self.assertIn("old template frame 'what i find interesting about'", out)
+        self.assertIn("old template frame 'gets real'", out)
+        self.assertIn("3 commas in one sentence", out)
+        self.assertIn("29-word sentence", out)
+        self.assertNotIn("1 commas", out)
+        # the voice rules are for outreach; an essay may open with a first-person take
+        out = self.run_cc("check", "--kind", "answer",
+                          stdin="What I find interesting about Acme is the second site.").stdout
+        self.assertNotIn("old template frame", out)
+
+    def test_check_weak_asks_and_hedges(self):
+        for ask, flag in (("Open to a call sometime?", "open to a call"), ("Got 10 min this week?", "got 10 min"),
+                          ("Happy to hop on whenever.", "happy to hop on"), ("Any time works for me.", "works for me"),
+                          ("Would you have 10 minutes for a call on hiring?", "for a call on")):
+            out = self.run_cc("check", stdin="Hi Sam, saw the new line. " + ask).stdout
+            self.assertIn(f"weak ask '{flag}'", out)
+        out = self.run_cc("check", stdin="Hi Sam, I think the new line must be hard. I was wondering if you could "
+                                         "tell me about it?").stdout
+        for h in ("i think", "must be", "i was wondering if"):
+            self.assertIn(f"hedge '{h}'", out)
+        clean = "Hi Sam, saw the new line in Springfield. Would you have 10 min to tell me how you staffed it?"
+        self.assertEqual(self.run_cc("check", stdin=clean).stdout.strip().splitlines()[-1], "ok")
+        cc = load_cc()
+        self.assertFalse(cc.is_hedge("would you tell me what a normal week looks like?", "looks like"))
+        self.assertTrue(cc.is_hedge("it looks like the plant is late. what does it look like?", "looks like"))
+        self.assertIsNone(cc.has("hi thinkers, welcome", "i think"))
+        self.assertIsNotNone(cc.has("so i think it works", "i think"))
+
+    def test_check_capitals_colons_and_who_sent_you(self):
+        out = self.run_cc("check", stdin="hi sam, saw the new site. would you have 10 min to tell me how it went?").stdout
+        self.assertIn("all lowercase", out)
+        out = self.run_cc("check", stdin="Hi Sam, one thing stood out: the second site. Would you have 10 min to tell "
+                                         "me why you built it first?").stdout
+        self.assertIn("colon setup", out)
+        out = self.run_cc("check", stdin="Hi Sam, Jordan suggested I reach out. Would you have 10 min to tell me how "
+                                         "the ops team works?").stdout
+        self.assertIn("opens with who sent you", out)
+        out = self.run_cc("check", stdin="Hi Sam, saw the second site open. Jordan suggested I reach out. Would you "
+                                         "have 10 min to tell me how the ops team works?").stdout
+        self.assertNotIn("opens with who sent you", out)  # a short credit later on is fine
+
+    def test_check_email_soft_length_and_subject(self):
+        body = ("Hi Sam, saw the new line. " + "We built a thing for the club. " * 17 +
+                "Would you have 10 min to tell me how it went?")
+        r = self.run_cc("check", "--kind", "email", stdin=body)
+        self.assertEqual(r.returncode, 0, r.stdout)  # over the soft target, under the 160-word limit
+        self.assertIn("aim for 50 to 120 words", r.stdout)
+        email = ("Subject: Seeking new grad opportunities at your company this coming spring\n"
+                 "Hi Sam, saw the new line. Would you have 10 min to tell me how you staffed it?")
+        out = self.run_cc("check", "--kind", "email", stdin=email).stdout
+        self.assertIn("email: 18 words", out)  # the subject line is not counted in the body
+        self.assertIn("subject is 10 words", out)
+        self.assertIn("subject is about you ('seeking')", out)
+        out = self.run_cc("check", "--kind", "email", stdin="Subject: Your second site\n" + email.split("\n")[1]).stdout
+        self.assertEqual(out.strip().splitlines()[-1], "ok", out)
+
+    def test_check_burned_phrases_from_config(self):
+        cfg = self.premium_cfg({"burned_phrases = []": 'burned_phrases = ["the hard way and the fast way"]'})
+        out = self.run_cc("check", stdin="Hi Sam, testing first is the hard way and the fast way. Would you have 10 "
+                                         "min to tell me why you chose it?", config=cfg).stdout
+        self.assertIn("burned phrase 'the hard way and the fast way'", out)
+        out = self.run_cc("check", stdin="Hi Sam, testing first is the hard way and the fast way. Would you have 10 "
+                                         "min to tell me why you chose it?").stdout
+        self.assertNotIn("burned phrase", out)
+
+    BATCH = """=== Jordan Rivera, Acme Robotics
+Subject: Quick question
+Hi Jordan,
+I saw that Acme Robotics just opened a second test site. I ran sponsorships for my school robotics club for two years.
+Would you have 10 min to tell me how Acme Robotics hires new grads?
+=== Sam Lee, Globex Power
+Subject: Quick question
+Hi Sam,
+I saw that Globex just opened a new battery line. I ran sponsorships for my school robotics club for two years.
+Would you have 10 min to tell me how Globex hires new grads?
+=== Riley Chen, Initech Freight
+Subject: Your Chicago depot
+Hey Riley,
+Moving freight scheduling in house is a bold call. Most teams your size buy a tool for that.
+I built the scheduling sheet my club still uses for build weekends.
+Would you have 10 min to tell me what broke first when you switched?
+"""
+
+    def test_check_batch_flags_shared_skeleton(self):
+        path = os.path.join(self.tmp.name, "wave.md")
+        open(path, "w").write(self.BATCH)
+        r = self.run_cc("check", "--batch", path, "--kind", "email")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        out = r.stdout
+        self.assertIn("## 1. Jordan Rivera, Acme Robotics", out)
+        across = out[out.index("## Across the batch"):]
+        self.assertIn("ERROR same ask in drafts 1 (Jordan Rivera, Acme Robotics), 2 (Sam Lee, Globex Power)", across)
+        self.assertIn("open with the same words 'i saw that'", across)
+        self.assertIn("same subject line", across)
+        self.assertIn("share the phrase 'i ran sponsorships for my school robotics club for two years'", across)
+        self.assertNotIn("Riley", across)
+        self.assertIn("Batch: 1 errors, 4 warnings.", out)
+
+    def test_check_batch_folder_clean_and_same_first_sentence(self):
+        d = os.path.join(self.tmp.name, "drafts")
+        os.makedirs(d)
+        open(os.path.join(d, "a jordan.md"), "w").write(
+            "---\nto: Jordan\n---\nHi Jordan, why test in the field before the plant is done? Most teams wait. "
+            "Would you have 10 min to tell me what you learned first?")
+        open(os.path.join(d, "b sam.txt"), "w").write(
+            "Hi Sam, I'm writing because your battery line runs without a second shift. I ran our club's build "
+            "schedule. Would you have 10 min to tell me how you plan the week?")
+        open(os.path.join(d, "notes.pdf"), "w").write("ignored")
+        r = self.run_cc("check", "--batch", d)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("## 1. a jordan", r.stdout)
+        self.assertIn("## 2. b sam", r.stdout)
+        self.assertIn("ok: no shared opening, ask, subject or phrase.", r.stdout)
+        open(os.path.join(d, "c riley.md"), "w").write(
+            "Hi Riley, why test in the field before the plant is done? Your crew \u2014 small. "
+            "Would you have 10 min to tell me who runs the schedule?")
+        r = self.run_cc("check", "--batch", d)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("ERROR same first sentence in drafts 1 (a jordan), 3 (c riley)", r.stdout)
+        self.assertIn("ERROR contains an em dash", r.stdout)
+        self.assertIn("1 with errors", r.stdout)
+
+    def test_check_batch_masks_names_and_refuses_bad_input(self):
+        cc = load_cc()
+        self.assertEqual(cc.masked_tokens("Saw Acme Robotics raised"), ["saw", "_", "raised"])
+        self.assertEqual(cc.masked_tokens("I'm at State, I think"), ["i'm", "at", "_", "i", "think"])
+        path = os.path.join(self.tmp.name, "two.md")
+        open(path, "w").write("Hi Jo, saw the plant. Would you have 10 min to tell me how Acme hires?\n===\n"
+                              "Hi Al, saw the depot open. Would you have 10 min to tell me how Globex Power hires?\n")
+        out = self.run_cc("check", "--batch", path).stdout
+        self.assertIn("same ask in drafts 1 (draft 1), 2 (draft 2)", out)
+        self.assertEqual(self.run_cc("check", "--batch", path, "--file", path).returncode, 2)
+        self.assertEqual(self.run_cc("check", "--batch", os.path.join(self.tmp.name, "nope")).returncode, 2)
+
+    def test_doc_examples_follow_the_writing_rules(self):
+        """Every example draft the docs show as good (a > blockquote with no placeholders) passes check as its own
+        kind with no errors and no voice warnings, and each file shows at least its known number of examples."""
+        cc = load_cc()
+        cc.configure(cc.load_config(type("A", (), {"config": self.cfg})()))
+        skill = os.path.dirname(HERE)
+        minimum = {"references/openers.md": 5, "references/writing-rules.md": 0,
+                   "references/cold-email-diagnosis.md": 2, "references/apply-loop.md": 0,
+                   "templates/Person note.md": 2, "templates/Apply Loop Batch.md": 0}
+        voice = ("old template frame", "weak ask", "hedge", "commas in one sentence", "-word sentence",
+                 "colon setup", "all lowercase", "stock phrase", "opens with who sent you", "subject is",
+                 "does not end on a question", "no-name greeting", "link in a first", "attachment mention")
+        for rel, least in minimum.items():
+            checked, quote, before = 0, [], ""
+            for line in open(os.path.join(skill, rel), encoding="utf-8").read().splitlines() + [""]:
+                if line.startswith(">"):
+                    quote.append(re.sub(r"^> ?", "", line))
+                    continue
+                raw = "\n".join(quote).strip()
+                quote = []
+                if not raw:
+                    if line.strip():
+                        before = line
+                    continue
+                label = re.match(r"^\*\*([^*]+)\*\*[^:\n]*:\s*", raw)
+                text = raw[label.end():] if label else raw
+                if re.search(r"[{<\[]", text) or text.startswith("[!"):
+                    continue
+                hint = (label.group(1) if label else before).lower()
+                kind = ("note" if "note" in hint and "email" not in hint else "message" if "message" in hint
+                        else "email" if "email" in hint or text.lower().startswith("subject:") else "message")
+                errors, warns, _ = cc.lint_text(text, kind, [])
+                self.assertEqual(errors, [], f"{rel} ({kind}): {text[:60]}")
+                self.assertEqual([w for w in warns if any(v in w for v in voice)], [], f"{rel} ({kind}): {text[:60]}")
+                checked += 1
+                if line.strip():
+                    before = line
+            self.assertGreaterEqual(checked, least, rel)
+
+    # brief, stale, reach (ported Dec 2026)
+    def test_due_folds_stale_but_keeps_replies_and_live_loops(self):
+        self.company()
+        self.company(name="Live Co")
+        self.run_cc("mark", "--company", "Live Co", "--status", "interviewing", "--next-date", "2026-11-01",
+                    "--next-action", "Thank-you note")
+        self.person("Cold Person")
+        self.person("Warm Person")
+        self.run_cc("mark", "--person", "Cold Person", "--outreach", "sent", "--date", "2026-10-20")
+        self.run_cc("mark", "--person", "Warm Person", "--outreach", "replied", "--next-touch", "2026-10-30")
+        out = self.run_cc("due", today="2026-11-20").stdout
+        self.assertIn("Warm Person", out)
+        self.assertIn("Live Co", out)
+        self.assertNotIn("Cold Person", out)
+        self.assertIn("stale: 1 items", out)
+        self.assertIn("Cold Person", self.run_cc("due", "--all", today="2026-11-20").stdout)
+
+    def test_due_skips_application_items_once_interviewing(self):
+        self.run_cc("applied", "--company", "Nova Space", "--role", "Analyst", "--date", "2026-11-05")
+        self.assertIn("Nova Space", self.run_cc("due", today="2026-11-10").stdout)
+        self.run_cc("mark", "--company", "Nova Space", "--status", "interviewing")
+        self.assertNotIn("applied with no named human", self.run_cc("due", today="2026-11-10").stdout)
+
+    def test_brief_sections_and_ranking(self):
+        self.company(name="Live Co")
+        self.run_cc("mark", "--company", "Live Co", "--status", "interviewing", "--next-date", "2026-11-19",
+                    "--next-action", "Prep round 2")
+        self.person("Warm Person")
+        self.run_cc("mark", "--person", "Warm Person", "--outreach", "replied", "--next-touch", "2026-11-18")
+        r = self.run_cc("brief", today="2026-11-20")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = r.stdout
+        for h in ("# Brief, 2026-11-20 (phase: relationship)", "## Live loops", "## Replied: keep warm",
+                  "## Do next", "## Pipeline"):
+            self.assertIn(h, out)
+        self.assertIn("Live Co (interviewing): Prep round 2 | 2026-11-19", out)
+        do_next = out[out.index("## Do next"):]
+        self.assertLess(do_next.index("Live Co"), do_next.index("Warm Person"))
+        self.assertIn("interviewing 1 | Illinois 100% of active", out)
+
+    def test_stale_marks_dormant_only_with_apply(self):
+        self.company()
+        for name in ("Old Contact", "Fresh Contact", "Waiting Contact"):
+            self.person(name, "Nowhere Inc")
+        self.person("Held Contact", "Acme Robotics")
+        for name, day in (("Old Contact", "2026-10-31"), ("Fresh Contact", "2026-11-25"),
+                          ("Held Contact", "2026-10-31"), ("Waiting Contact", "2026-10-31")):
+            self.run_cc("mark", "--person", name, "--outreach", "sent", "--date", day)
+        self.run_cc("mark", "--person", "Waiting Contact", "--next-touch", "2026-12-07")  # they said "next week"
+        self.run_cc("mark", "--company", "Acme Robotics", "--status", "interviewing")
+        dry = self.run_cc("stale", today="2026-11-30")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertIn("1 people would mark dormant", dry.stdout)
+        self.assertIn("Old Contact | Nowhere Inc | last touch 2026-10-31", dry.stdout)
+        for name in ("Fresh Contact", "Held Contact", "Waiting Contact"):
+            self.assertNotIn(name, dry.stdout)
+        self.assertIn("outreach: sent", open(self.ppath("Old Contact")).read())
+        self.run_cc("stale", "--apply", today="2026-11-30")
+        text = open(self.ppath("Old Contact")).read()
+        self.assertIn("outreach: dormant", text)
+        self.assertIn("dormant_on: 2026-11-30", text)
+        self.assertIn("outreach: sent", open(self.ppath("Held Contact")).read())
+        self.assertEqual(self.run_cc("lint").returncode, 0)
+
+    def test_reach_fills_email_and_degree(self):
+        self.company()
+        self.person("Pat Lee")
+        self.person("Ana Ruiz")
+        self.person("Sam Stone", "Other Co")
+        data = os.path.join(self.v, "Career/Job Search/Data")
+        open(os.path.join(data, "reach.tsv"), "w").write(
+            "name\temail\tlinkedin_degree\tsource\nPat Lee\tpat@acme.example\tpending\tPat's email signature\n")
+        open(os.path.join(data, "Connections.csv"), "w").write(
+            "Notes:\n\nFirst Name,Last Name,URL,Email Address,Company,Position,Connected On\n"
+            "Ana,Ruiz,https://www.linkedin.com/in/example-ana,,Acme Robotics,Ops,01 Jan 2026\n"
+            "Sam,Stone,https://www.linkedin.com/in/example-sam,,Unrelated Inc,Ops,01 Jan 2026\n")
+        dry = self.run_cc("reach")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertIn("would update (dry run", dry.stdout)
+        self.assertNotIn("Sam Stone", dry.stdout)  # same name, different company: not a connection
+        self.assertNotIn("email:", open(self.ppath("Pat Lee")).read())
+        self.run_cc("reach", "--apply")
+        pat = open(self.ppath("Pat Lee")).read()
+        self.assertIn('email: "pat@acme.example"', pat)
+        self.assertIn("email_source: \"reach.tsv: Pat's email signature\"", pat)
+        self.assertIn("linkedin_degree: pending", pat)
+        self.assertIn("linkedin_degree: 1st", open(self.ppath("Ana Ruiz")).read())
+        open(os.path.join(data, "reach.tsv"), "w").write(
+            "name\temail\tlinkedin_degree\tsource\nPat Lee\tother@acme.example\t\tlater thread\n")
+        again = self.run_cc("reach", "--apply").stdout
+        self.assertIn("conflict, left alone", again)
+        self.assertIn('email: "pat@acme.example"', open(self.ppath("Pat Lee")).read())
+
+    def test_reach_refuses_unsourced_email_and_bad_degree(self):
+        data = os.path.join(self.v, "Career/Job Search/Data")
+        open(os.path.join(data, "reach.tsv"), "w").write("name\temail\tlinkedin_degree\tsource\n"
+                                                         "Pat Lee\tpat@acme.example\t\t\n")
+        r = self.run_cc("reach")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("never a guessed address", r.stderr)
+        open(os.path.join(data, "reach.tsv"), "w").write("name\temail\tlinkedin_degree\tsource\n"
+                                                         "Pat Lee\t\t2nd\tprofile\n")
+        self.assertEqual(self.run_cc("reach").returncode, 2)
+
+    def test_mark_variant_and_metrics_by_variant(self):
+        self.company(people=["Pat Lee", "Sam Kim"])
+        self.person()
+        self.person("Sam Kim")
+        self.run_cc("mark", "--person", "Pat Lee", "--outreach", "sent", "--channel", "email", "--variant",
+                    "question-open", "--date", "2026-11-10")
+        self.run_cc("mark", "--person", "Sam Kim", "--outreach", "sent", "--channel", "email", "--variant",
+                    "fact-open", "--date", "2026-11-10")
+        self.run_cc("mark", "--person", "Pat Lee", "--outreach", "replied", "--replied-via", "email",
+                    "--date", "2026-11-12")
+        self.assertIn("variant: question-open", open(self.ppath()).read())
+        out = self.run_cc("metrics", today="2026-11-14").stdout
+        self.assertIn("## By variant (change one thing at a time)", out)
+        self.assertIn("| question-open | 1 | 1/1 (100%) |", out)
+        self.assertIn("| fact-open | 1 | 0/1 (0%) |", out)
+        r = self.run_cc("mark", "--variant", "x", "--company", "Acme Robotics", "--status", "talking")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--person", r.stderr)
+
+
+    # ---------------------------------------------------------------- review fixes (Dec 2026, round 2)
+    ODD_FM = ("---\n"
+              "created: 2026-09-01\n"
+              "updated: 2026-10-01\n"
+              "tags:\n"
+              "  - career/research\n"
+              "  - type/reference\n"
+              "company: \"[[Nowhere Inc]]\"\n"
+              "title: Ops Lead # work\n"
+              "next step: call after the demo\n"
+              "Date Met: 2026-09-01\n"
+              "summary: |\n"
+              "  Met at the fair.\n"
+              "  Wants a follow-up in spring.\n"
+              "links: [\"[[Acme Robotics]]\", \"[[Globex Power]]\"]\n"
+              "meta:\n"
+              "  owner: me\n"
+              "  rank: 2\n"
+              "# work contacts below\n"
+              "outreach: sent\n"
+              "last_contact: 2026-10-01\n"
+              "sent_on: 2026-10-01\n"
+              "---\n")
+    ODD_BODY = "# Odd Contact\n\nMet at the fair. Liked the café idea.\n\n## Notes\nmine: keep: this\n"
+
+    def sub_file(self, path, old, new):
+        text = open(path, encoding="utf-8").read()
+        self.assertIn(old, text, path)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text.replace(old, new, 1))
+
+    def hand_note(self, name, text, raw=None):
+        path = self.ppath(name)
+        with open(path, "wb") as f:
+            f.write(raw if raw is not None else text.encode("utf-8"))
+        return path
+
+    def reach_tsv(self, rows, header="name\temail\tlinkedin_degree\tsource\n", raw=None):
+        path = os.path.join(self.v, "Career/Job Search/Data/reach.tsv")
+        with open(path, "wb") as f:
+            f.write(raw if raw is not None else (header + rows).encode("utf-8"))
+        return path
+
+    def assert_only_lines_changed(self, before, after, removed, added):
+        """Every line of `before` except `removed` is still there, in order, and the only new lines are `added`."""
+        b, a = before.splitlines(keepends=True), after.splitlines(keepends=True)
+        self.assertEqual([l for l in b if l.rstrip("\r\n") not in removed],
+                         [l for l in a if l.rstrip("\r\n") not in added], after)
+        self.assertEqual(sorted(l.rstrip("\r\n") for l in a if l not in b), sorted(added), after)
+
+    def test_bulk_writers_edit_only_their_own_lines(self):
+        path = self.hand_note("Odd Contact", self.ODD_FM + self.ODD_BODY)
+        crlf = self.hand_note("Crlf Contact", (self.ODD_FM + self.ODD_BODY).replace("\n", "\r\n"))
+        before, before_crlf = open(path, "rb").read().decode(), open(crlf, "rb").read().decode()
+        r = self.run_cc("stale", "--apply", today="2026-11-30")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        after = open(path, "rb").read().decode()
+        self.assert_only_lines_changed(before, after, {"updated: 2026-10-01", "outreach: sent"},
+                                       {"updated: 2026-11-30", "outreach: dormant", "dormant_on: 2026-11-30"})
+        self.assertTrue(after.endswith(self.ODD_BODY))
+        after_crlf = open(crlf, "rb").read().decode()
+        self.assertNotIn("\n", after_crlf.replace("\r\n", ""))  # every line still ends in CRLF
+        self.assertIn("outreach: dormant\r\n", after_crlf)
+        self.reach_tsv("Odd Contact\todd@nowhere.example\t1st\tthread 2026-11-20\n")
+        r = self.run_cc("reach", "--apply", today="2026-12-01")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        again = open(path, "rb").read().decode()
+        self.assert_only_lines_changed(after, again, {"updated: 2026-11-30"}, {
+            "updated: 2026-12-01", 'email: "odd@nowhere.example"', 'email_source: "reach.tsv: thread 2026-11-20"',
+            "linkedin_degree: 1st", 'degree_source: "reach.tsv: thread 2026-11-20"'})
+        leftovers = [f for d, _, fs in os.walk(self.v) for f in fs if f.endswith(".tmp")]
+        self.assertEqual(leftovers, [])
+
+    def test_mark_edits_only_its_own_lines(self):
+        path = self.hand_note("Odd Contact", self.ODD_FM + self.ODD_BODY)
+        before = open(path, "rb").read().decode()
+        r = self.run_cc("mark", "--person", "Odd Contact", "--replied-via", "email", "--date", "2026-12-02",
+                        today="2026-12-02")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assert_only_lines_changed(before, open(path, "rb").read().decode(),
+                                       {"updated: 2026-10-01", "outreach: sent", "last_contact: 2026-10-01"},
+                                       {"updated: 2026-12-02", "outreach: replied", "last_contact: 2026-12-02",
+                                        "replied_via: email", "replied_on: 2026-12-02"})
+
+    def test_frontmatter_editor_unit(self):
+        cc = load_cc()
+        text = "---\na: 1\nlist:\n  - x\n---\nbody: here\n"
+        self.assertEqual(cc.edit_frontmatter(text, {"a": 2, "b": "c"}), "---\na: 2\nlist:\n  - x\nb: c\n---\nbody: here\n")
+        self.assertEqual(cc.edit_frontmatter(text, remove=["a"]), "---\nlist:\n  - x\n---\nbody: here\n")
+        self.assertIsNone(cc.edit_frontmatter(text, {"list": "y"}))       # a list where one value goes
+        self.assertIsNone(cc.edit_frontmatter(text, {"a": ["y"]}))        # never write a list this way
+        self.assertIsNone(cc.edit_frontmatter("no frontmatter\n", {"a": 1}))
+        self.assertEqual(cc.edit_frontmatter("hi\n", {"a": 1}, create=True), "---\na: 1\n---\nhi\n")
+        self.assertEqual(cc.edit_frontmatter("\ufeff---\r\na: 1\r\n---\r\nx", {"a": 2}), "\ufeff---\r\na: 2\r\n---\r\nx")
+
+    def test_bulk_writers_skip_unsafe_notes(self):
+        latin = self.hand_note("Latin Contact", "", raw=(self.ODD_FM + "# Latin Contact\n\ncaf").encode() + b"\xe9\n")
+        dup = self.hand_note("Dup Contact", self.ODD_FM.replace("outreach: sent\n", "outreach: sent\noutreach: sent\n")
+                             + "# Dup\n")
+        block = self.hand_note("Block Contact", self.ODD_FM.replace("updated: 2026-10-01\n",
+                                                                    "updated:\n  - 2026-10-01\n") + "# Block\n")
+        snap = {p: open(p, "rb").read() for p in (latin, dup, block)}
+        r = self.run_cc("stale", "--apply", today="2026-11-30")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        for p, data in snap.items():
+            self.assertEqual(open(p, "rb").read(), data, p)
+            self.assertIn(f"WARN  skipped {os.path.relpath(p, self.v)}", r.stdout)
+
+    def test_rewriting_commands_refuse_non_utf8_notes(self):
+        self.company()
+        cp = self.cpath()
+        with open(cp, "ab") as f:
+            f.write(b"\nNotes from an old export: caf\xe9\n")
+        snap = open(cp, "rb").read()
+        for args in (("applied", "--company", "Acme Robotics", "--role", "BizOps Associate"),
+                     ("mark", "--company", "Acme Robotics", "--status", "talking")):
+            r = self.run_cc(*args)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+            self.assertIn("not valid UTF-8", r.stderr)
+            self.assertEqual(open(cp, "rb").read(), snap)
+        self.assertEqual(self.company().returncode, 2)
+        self.assertEqual(open(cp, "rb").read(), snap)
+
+    def test_reach_never_crosses_namesakes_or_empty_keys(self):
+        self.company()
+        self.person("Jane Doe (Acme)", "Acme Robotics")
+        self.person("Jane Doe (Globex)", "Globex Power")
+        self.person("李明", "Acme Robotics")
+        self.person("王伟", "Globex Power")
+        self.reach_tsv("Jane Doe (Acme)\tjane@acme.example\t\tsignature\n王伟\twang@globex.example\t\tsignature\n")
+        r = self.run_cc("reach", "--apply")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn('email: "jane@acme.example"', open(self.ppath("Jane Doe (Acme)")).read())
+        self.assertNotIn("email:", open(self.ppath("Jane Doe (Globex)")).read())
+        self.assertIn('email: "wang@globex.example"', open(self.ppath("王伟")).read())
+        self.assertNotIn("email:", open(self.ppath("李明")).read())
+
+    def test_reach_ambiguous_rows_and_connections_write_nothing(self):
+        self.company()
+        self.person("Pat Lee")
+        self.person("Ana Ruiz")
+        self.reach_tsv("Pat Lee\tpat@acme.example\t\tsignature\npat  lee\tother@acme.example\t\tthread\n")
+        open(os.path.join(self.v, "Career/Job Search/Data/Connections.csv"), "w").write(
+            "First Name,Last Name,URL,Email Address,Company,Position,Connected On\n"
+            "Ana,Ruiz,https://www.linkedin.com/in/example-ana-1,,Acme Robotics,Ops,01 Jan 2026\n"
+            "Ana,Ruiz,https://www.linkedin.com/in/example-ana-2,,Acme Robotics,Sales,01 Feb 2026\n")
+        r = self.run_cc("reach", "--apply")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("ambiguous", r.stdout)
+        self.assertIn("Pat Lee", r.stdout)
+        self.assertIn("Ana Ruiz", r.stdout)
+        self.assertNotIn("email:", open(self.ppath("Pat Lee")).read())
+        self.assertNotIn("linkedin_degree", open(self.ppath("Ana Ruiz")).read())
+
+    def test_reach_profile_url_match_and_degree_never_drops(self):
+        self.company()
+        self.run_cc("upsert-person", self.write_json("p.json", {
+            "name": "Kim Park", "company": "Acme Robotics", "source": "https://linkedin.com/in/x",
+            "linkedin": "https://www.linkedin.com/in/example-kim/"}))
+        open(os.path.join(self.v, "Career/Job Search/Data/Connections.csv"), "w").write(
+            "First Name,Last Name,URL,Email Address,Company,Position,Connected On\n"
+            "Kimberly,Park,https://www.linkedin.com/in/example-kim,,Other Name Inc,Ops,01 Jan 2026\n")
+        self.reach_tsv("Kim Park\t\tpending\tinvite sent\nNobody Here\tnobody@x.example\t\tsite\n")
+        r = self.run_cc("reach", "--apply")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("linkedin_degree: 1st", open(self.ppath("Kim Park")).read())
+        self.assertIn("no People note for 1 names in reach.tsv: Nobody Here", r.stdout)
+        self.run_cc("reach", "--apply")
+        self.assertIn("linkedin_degree: 1st", open(self.ppath("Kim Park")).read())
+
+    def test_reach_input_rules(self):
+        self.person("Pat Lee")
+        for rows, msg in (("Pat Lee\tnot-an-email\t\tsite\n", "not an email address"),
+                          ("Pat \u2014 Lee\tpat@acme.example\t\tsite\n", "line 2"),
+                          ("Pat Lee\tpat@acme.example\t\tsite \u2013 thread\n", "line 2"),
+                          ('Pat Lee\tpat@acme.example\t\t"two\nlines"\n', "one line")):
+            self.reach_tsv(rows)
+            r = self.run_cc("reach")
+            self.assertEqual(r.returncode, 2, rows)
+            self.assertIn(msg, r.stderr, rows)
+        self.reach_tsv("", raw="﻿Name\tEmail\tLinkedIn Degree\tSource\nPat Lee\tpat@acme.example\t\tsite\n"
+                       .encode("utf-8"))
+        r = self.run_cc("reach")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Pat Lee: email pat@acme.example", r.stdout)
+        self.reach_tsv("Pat Lee\tpat@acme.example\n", header="who\temail\n")
+        r = self.run_cc("reach")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("name column", r.stderr)
+
+    def test_setup_creates_header_only_reach_tsv(self):
+        r = self.run_cc("setup")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        p = os.path.join(self.v, "Career/Job Search/Data/reach.tsv")
+        self.assertEqual(open(p).read(), "name\temail\tlinkedin_degree\tsource\n")
+
+    def repo_file(self, name):
+        """A file at the top of the repo clone. The installed skill has no README or .gitignore: skip there."""
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), name)
+        if not os.path.exists(path):
+            self.skipTest(f"{name} exists only in the repo clone")
+        return open(path, encoding="utf-8").read()
+
+    def test_gitignore_blocks_personal_data_files(self):
+        gi = self.repo_file(".gitignore").splitlines()
+        for name in ("config.toml", "Connections.csv", "messaged.tsv", "reach.tsv", "Company Follows.csv"):
+            self.assertIn(name, gi)
+
+    def test_reply_after_dormant_comes_back(self):
+        self.person("Gone Quiet", "Nowhere Inc")
+        self.run_cc("mark", "--person", "Gone Quiet", "--outreach", "sent", "--date", "2026-10-01")
+        self.run_cc("stale", "--apply", today="2026-11-30")
+        self.assertIn("outreach: dormant", open(self.ppath("Gone Quiet")).read())
+        r = self.run_cc("mark", "--person", "Gone Quiet", "--replied-via", "email", "--date", "2026-12-02",
+                        today="2026-12-02")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = open(self.ppath("Gone Quiet")).read()
+        self.assertIn("outreach: replied", text)
+        self.assertIn("last_contact: 2026-12-02", text)
+        self.assertNotIn("dormant_on:", text)
+        self.assertIn("dormant_on 2026-11-30", text)
+        out = self.run_cc("brief", today="2026-12-03").stdout
+        self.assertIn("Gone Quiet", out[out.index("## Replied"):out.index("## Do next")])
+
+    def test_replied_on_counts_as_a_reply_everywhere(self):
+        self.person("Quiet Reply", "Nowhere Inc")
+        self.run_cc("mark", "--person", "Quiet Reply", "--outreach", "sent", "--date", "2026-10-01")
+        p = self.ppath("Quiet Reply")
+        self.sub_file(p, "outreach: sent", "outreach: sent\nreplied_on: 2026-10-05")
+        out = self.run_cc("brief", today="2026-11-30").stdout
+        self.assertIn("Quiet Reply", out[out.index("## Replied"):out.index("## Do next")])
+        self.assertNotIn("Quiet Reply", self.run_cc("stale", today="2026-11-30").stdout)
+
+    def test_subject_line_is_still_fact_checked(self):
+        r = self.run_cc("check", "--kind", "email", stdin="Subject: Led a 60 person team\nHi Sam, saw the plant. "
+                                                          "Would you have 10 min to tell me how it runs?")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("Team size", r.stdout)
+        out = self.run_cc("check", "--kind", "email", stdin="Subject: I hope this finds you well\nHi Sam, saw the "
+                                                            "plant. Would you have 10 min to tell me how it runs?").stdout
+        self.assertIn("stock phrase", out)
+        r = self.run_cc("check", "--kind", "email", stdin="Subject: Your plant \u2014 two sites\nHi Sam, saw the plant. "
+                                                          "Would you have 10 min to tell me how it runs?")
+        self.assertEqual(r.returncode, 1)
+        out = self.run_cc("check", "--kind", "email", stdin="**Subject:** Your second site\nHi Sam, saw the plant. "
+                                                            "Would you have 10 min to tell me how it runs?").stdout
+        self.assertIn("email: 16 words", out)
+        self.assertNotIn("colon setup", out)
+
+    def test_email_first_touch_is_not_asked_for_again(self):
+        self.company()
+        self.person()
+        self.run_cc("mark", "--person", "Pat Lee", "--outreach", "sent", "--channel", "email", "--date", "2026-11-01")
+        self.run_cc("applied", "--company", "Acme Robotics", "--role", "BizOps Associate", "--date", "2026-11-01")
+        text = open(self.ppath()).read()
+        self.assertIn("email_on: 2026-11-01", text)
+        self.assertIn("next_touch: 2026-11-08", text)
+        self.assertNotIn("EMAIL DUE", self.run_cc("loop", today="2026-11-10").stdout)
+        self.assertNotIn("EMAIL DUE", self.run_cc("due", "--days", "7", today="2026-11-10").stdout)
+
+    def test_stale_backfills_sent_on_and_validates_flags(self):
+        self.person("No Sent On", "Nowhere Inc")
+        self.run_cc("mark", "--person", "No Sent On", "--outreach", "sent", "--date", "2026-10-01")
+        p = self.ppath("No Sent On")
+        self.sub_file(p, "sent_on: 2026-10-01\n", "")
+        self.run_cc("stale", "--apply", today="2026-11-30")
+        self.assertIn("sent_on: 2026-10-01", open(p).read())
+        self.assertEqual(self.run_cc("stale", "--days", "0").returncode, 2)
+        self.assertEqual(self.run_cc("brief", "--limit", "0").returncode, 2)
+
+    def test_stale_holds(self):
+        self.company(name="Focus Co", focus=True)
+        p = self.cpath("Focus Co")
+        self.sub_file(p, "---\n", "---\nfocus: true\n")
+        self.company(name="Live Co")
+        self.run_cc("mark", "--company", "Live Co", "--status", "interviewing")
+        for name, co in (("Focus Person", "Focus Co"), ("Linked Person", "Live Co"), ("Due Today", "Nowhere Inc"),
+                         ("Recent Person", "Nowhere Inc"), ("Undated Person", "Nowhere Inc"),
+                         ("Cold Person", "Nowhere Inc")):
+            self.person(name, co)
+        for name in ("Focus Person", "Linked Person", "Due Today", "Cold Person"):
+            self.run_cc("mark", "--person", name, "--outreach", "sent", "--date", "2026-10-01")
+        self.run_cc("mark", "--person", "Recent Person", "--outreach", "sent", "--date", "2026-11-25")
+        self.run_cc("mark", "--person", "Due Today", "--next-touch", "2026-11-30")
+        lp = self.ppath("Linked Person")
+        self.sub_file(lp, 'company: "[[Live Co]]"', 'company: "[[Companies/Live Co Inc]]"')
+        up = self.ppath("Undated Person")
+        self.sub_file(up, "outreach: not-contacted", "outreach: sent")
+        out = self.run_cc("stale", today="2026-11-30").stdout
+        self.assertIn("1 people would mark dormant", out)
+        self.assertIn("Cold Person", out)
+        for held in ("Focus Person", "Linked Person", "Due Today", "Recent Person", "Undated Person"):
+            self.assertNotIn(held, out)
+        brief = self.run_cc("brief", today="2026-11-30").stdout
+        self.assertIn("Focus Co", brief[brief.index("## Live loops"):brief.index("## Replied")])
+
+    def test_due_never_folds_loop_or_application_items(self):
+        self.company()
+        self.person()
+        self.run_cc("mark", "--person", "Pat Lee", "--outreach", "sent", "--channel", "note", "--date", "2026-11-01")
+        self.run_cc("applied", "--company", "Acme Robotics", "--role", "BizOps Associate", "--date", "2026-11-01")
+        out = self.run_cc("due", today="2026-11-25").stdout
+        self.assertIn("EMAIL DUE", out)
+        self.assertIn("| company | Acme Robotics | Follow up on the BizOps Associate application", out)
+        self.assertNotIn("stale:", out)
+        self.assertIn("| person | Pat Lee", out)  # held by stale (applied company), so never folded away
+
+    def test_loop_items_skip_interviewing_companies(self):
+        self.company()
+        self.person()
+        self.run_cc("mark", "--person", "Pat Lee", "--outreach", "sent", "--channel", "note", "--date", "2026-11-01")
+        self.run_cc("applied", "--company", "Acme Robotics", "--role", "BizOps Associate", "--date", "2026-11-01")
+        self.run_cc("mark", "--company", "Acme Robotics", "--status", "interviewing")
+        self.assertNotIn("EMAIL DUE", self.run_cc("due", today="2026-11-10").stdout)
+
+    def test_variant_belongs_to_the_first_touch_of_a_round(self):
+        self.person()
+        self.run_cc("mark", "--person", "Pat Lee", "--outreach", "sent", "--variant", "a", "--date", "2026-11-01")
+        r = self.run_cc("mark", "--person", "Pat Lee", "--email", "sent", "--variant", "b", "--date", "2026-11-04")
+        self.assertIn("variant: a", open(self.ppath()).read())
+        self.assertIn("kept", r.stdout)
+        self.run_cc("mark", "--person", "Pat Lee", "--outreach", "replied", "--date", "2026-11-05")
+        self.run_cc("mark", "--person", "Pat Lee", "--outreach", "sent", "--date", "2026-12-01")
+        text = open(self.ppath()).read()
+        self.assertNotIn("variant: a", text)
+        self.assertIn("variant a", text)  # kept in earlier_rounds
+
+    def test_lint_regressions_and_gaps(self):
+        def out(text, kind="message"):
+            return self.run_cc("check", "--kind", kind, stdin=text).stdout
+        for word in ("delves", "synergies", "rockstars", "game-changers", "spearheaded", "passionate",
+                     "came across", "My name is", "I am confident", "valuable addition", "business acumen"):
+            self.assertIn("stock phrase", out(f"Hi Sam, {word} here. Would you have 10 min to tell me more?"), word)
+        self.assertIn("hedge 'looks like'",
+                      out("Hi Sam, what the team that runs the new plant actually looks like is great. Would you "
+                          "have 10 min to tell me how it runs?"))
+        self.assertIn("opens with who sent you",
+                      out("Hi Sam,\nJordan suggested I reach out. Would you have 10 min to tell me how it runs?"))
+        self.assertIn("no-name greeting", out("Dear Hiring Team,\nSaw the plant. Would you have 10 min to tell me?"))
+        self.assertIn("no-name greeting", out("To whom it may concern, saw the plant. Would you have 10 min?"))
+        for kind in ("email", "note"):
+            o = out("Hi Sam, saw the plant at https://example.com/plant. My resume is attached. Would you have "
+                    "10 min to tell me how it runs?", kind)
+            self.assertIn("link in a first", o)
+            self.assertIn("attachment", o)
+        self.assertNotIn("link in a first", out("Hi Sam, saw the plant at www.example.com. Would you have 10 min?",
+                                                "message"))
+        o = out("Hi Sam, we cut setup from 45 to 20 minutes. Would you have 10 min to tell me how?")
+        self.assertIn("'45' is not on the Fact Sheet", o)
+        self.assertIn("'20' is not on the Fact Sheet", o)
+        self.assertNotIn("'10' is not", o)
+        r = self.run_cc("check", "--kind", "message", stdin="Hi Sam, I shipped it 6 weeks earlier. Would you have 10 "
+                                                            "min to tell me how?")
+        self.assertIn("'6' is not on the Fact Sheet", r.stdout)
+
+    def test_answers_skip_outreach_rules_and_dash_message(self):
+        o = self.run_cc("check", "--kind", "answer", stdin="I think the plant is great, and the team is strong, "
+                                                           "and the work matters, and I want in.").stdout
+        self.assertNotIn("hedge", o)
+        self.assertNotIn("commas", o)
+        o = self.run_cc("check", "--kind", "note", stdin="Hi Sam \u2014 quick one?").stdout
+        self.assertIn("comma or a period", o)
+        self.assertNotIn("colon", o)
+
+    def test_burned_phrases_accept_one_string(self):
+        cfg = self.premium_cfg({"burned_phrases = []": 'burned_phrases = "the hard way"'})
+        o = self.run_cc("check", stdin="Hi Sam, testing first is the hard way. Would you have 10 min to tell me why?",
+                        config=cfg).stdout
+        self.assertIn("burned phrase 'the hard way'", o)
+        self.assertNotIn("burned phrase 't'", o)
+
+    def test_batch_reads_the_apply_loop_batch_note(self):
+        path = os.path.join(self.tmp.name, "Apply Loop, Batch 2026-11-02.md")
+        open(path, "w").write(
+            "---\ncreated: 2026-11-02\ntags:\n  - career/application\n---\n# Apply Loop, Batch 2026-11-02\n\n"
+            "## Roles\n| # | Company |\n|---|---|\n| 1 | Acme Robotics |\n\n## Follow-up emails (drafts)\n\n"
+            "### 1. Jordan Sample, Acme Robotics\n**Subject:** Your second test site\n\nHi Jordan,\n"
+            "Following up on my LinkedIn note. I applied for the BizOps role.\n"
+            "Would you have 10 min to tell me what the role owns first?\n\n"
+            "### 2. Sam Lee, Globex Power\n**Subject:** The Springfield line\n\nHi Sam,\n"
+            "Why run one shift on the new line? I ran our club's build schedule.\n"
+            "Would you have 10 min to tell me how you plan the week?\n\n"
+            "## Review (before handing over)\n| # | Person | Score |\n|---|---|---|\n| 1 | Jordan | 7/7 |\n")
+        r = self.run_cc("check", "--batch", path, "--kind", "email")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("2 drafts", r.stdout)
+        self.assertIn("## 1. Jordan Sample, Acme Robotics", r.stdout)
+        self.assertIn("## 2. Sam Lee, Globex Power", r.stdout)
+        self.assertNotIn("Review", r.stdout.split("## Across the batch")[0].split("## 2.")[1])
+
+    def test_batch_edges(self):
+        empty = os.path.join(self.tmp.name, "empty.md")
+        open(empty, "w").write("\n\n")
+        r = self.run_cc("check", "--batch", empty)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("no drafts found", r.stderr)
+        one = os.path.join(self.tmp.name, "one.md")
+        open(one, "w").write("Hi Sam, saw the plant. Would you have 10 min to tell me how it runs?")
+        r = self.run_cc("check", "--batch", one)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("one draft: nothing to compare.", r.stdout)
+        glued = os.path.join(self.tmp.name, "glued.md")
+        open(glued, "w").write(("Hi Sam, saw the plant open last month in the north of the state. " * 6 +
+                                "Would you have 10 min to tell me how it runs?\n\n") * 2)
+        r = self.run_cc("check", "--batch", glued, "--kind", "email")
+        self.assertIn("one draft and it is over the email limit", r.stdout)
+        many = os.path.join(self.tmp.name, "many.md")
+        drafts = []
+        for i in range(2):
+            lines = [f"Line {j} has shared words alpha{j} beta{j} gamma{j} delta{j} epsilon{j} here." for j in range(12)]
+            drafts.append(f"=== draft {i}\nHi Sam{i},\n" + "\n".join(lines) + f"\nWould you have 10 min to tell me {i}?")
+        open(many, "w").write("\n".join(drafts))
+        out = self.run_cc("check", "--batch", many, "--kind", "email").stdout
+        self.assertEqual(out.count("share the phrase"), 10)
+        self.assertIn("...and 2 more shared phrases", out)
+
+    def test_opening_move_style(self):
+        cc = load_cc()
+        self.assertEqual(cc.infer_style("Hi Jo, why test before the plant is done? Would you have 10 min?"),
+                         "question")
+        self.assertEqual(cc.infer_style("Hi Jo, what I find interesting about X is Y. Would you have 10 min?"),
+                         "old-frame")
+        self.assertEqual(cc.infer_style("Hey Jo, we both came through the robotics club. Would you have 10 min?"),
+                         "shared-link")
+        self.assertEqual(cc.infer_style("Hi Jo, I'm writing because the line runs one shift. Would you have 10 min?"),
+                         "reason")
+        self.assertEqual(cc.infer_style("Hi Jo, saw the second site open. Would you have 10 min?"), "observation")
+        self.assertFalse(hasattr(cc, "TAKE_RE"))
+
+    def test_warm_folder_people_join_the_loop(self):
+        self.company(name="Castor Labs")
+        r = self.run_cc("upsert-person", self.write_json("p.json", {
+            "name": "Riley Mentor", "company": "Castor Labs", "source": "Work/People/Riley Mentor.md",
+            "kind": "connector"}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.run_cc("mark", "--person", "Riley Mentor", "--outreach", "sent", "--channel", "text",
+                    "--date", "2026-11-01")
+        self.assertIn("Riley Mentor", self.run_cc("loop", today="2026-11-10").stdout)
+        self.assertIn("work/ops", open(os.path.join(self.v, "Work/People/Riley Mentor.md")).read())
+
+    def test_docs_match_the_code(self):
+        cc = load_cc()
+        skill = os.path.dirname(HERE)
+        loop = open(os.path.join(skill, "references/apply-loop.md")).read()
+        self.assertIn(f"{cc.DORMANT_DAYS} days", loop)
+        self.assertNotIn("24 days after the first touch --> dormant", loop)
+        readme = self.repo_file("README.md")
+        self.assertIsNone(re.search(r"^\s*cc (init|setup|doctor|check|mark|due|loop|metrics|brief|stale|reach)\b",
+                                    readme, re.M))
+        boards = len(open(os.path.join(skill, "data/ats.tsv")).read().strip().splitlines()) - 1
+        self.assertIn(f"{boards} public job boards", readme)
+
+
+    # ---------------------------------------------------------------- review fixes, round 3
+    def to_crlf(self, path):
+        data = open(path, "rb").read().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        open(path, "wb").write(data)
+
+    def block_counts(self, path):
+        import collections
+        return collections.Counter(re.findall(r"<!-- cc:([a-z]+) -->", open(path, "rb").read().decode()))
+
+    def test_crlf_notes_keep_one_copy_of_each_block(self):
+        self.company()
+        cp = self.cpath()
+        self.to_crlf(cp)
+        for _ in range(2):
+            self.assertEqual(self.company().returncode, 0)
+            r = self.run_cc("applied", "--company", "Acme Robotics", "--role", "BizOps Associate", "--date", "2026-11-01")
+            self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.run_cc("mark", "--company", "Acme Robotics", "--status", "talking", "--date", "2026-11-03")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        raw = open(cp, "rb").read().decode()
+        self.assertEqual(max(self.block_counts(cp).values()), 1, self.block_counts(cp))
+        self.assertEqual(raw.count("| BizOps Associate |"), 1)
+        self.assertNotIn("\n", raw.replace("\r\n", ""))
+        self.assertIn("2026-11-03: status applied -> talking", raw)
+        self.assertIn("BizOps Associate 2026-11-01", self.run_cc("loop", today="2026-11-02").stdout)
+        self.person()
+        pp = self.ppath()
+        self.to_crlf(pp)
+        self.person()
+        self.assertEqual(self.block_counts(pp)["career"], 1)
+        self.assertNotIn("\n", open(pp, "rb").read().decode().replace("\r\n", ""))
+        riley = os.path.join(self.v, "Work/People/Riley Mentor.md")
+        self.to_crlf(riley)
+        for _ in range(2):
+            self.run_cc("upsert-person", self.write_json("p.json", {
+                "name": "Riley Mentor", "company": "Castor Labs", "source": "Work/People/Riley Mentor.md"}))
+        self.assertEqual(self.block_counts(riley)["career"], 1)
+        self.assertNotIn("\n", open(riley, "rb").read().decode().replace("\r\n", ""))
+
+    def test_warm_reads_messy_tsv_headers(self):
+        data = os.path.join(self.v, "Career/Job Search/Data")
+        open(os.path.join(data, "Connections.csv"), "wb").write(
+            "\ufeffFirst Name,Last Name,URL,Email Address,Company,Position,Connected On\n"
+            "Ana,Ruiz,https://www.linkedin.com/in/example-ana,,Castor Labs,Ops Lead,01 Jan 2026\n".encode())
+        open(os.path.join(data, "messaged.tsv"), "wb").write(
+            "\ufeffName\tMessages\tLast\tExtra Column\nAna Ruiz\t3\t2026-11-01\tx\n".encode())
+        pre = os.path.join(self.tmp.name, "prenamed.tsv")
+        open(pre, "wb").write("\ufeffCompany\tName\tTitle\tSource\tWhy\tNotes\n"
+                              "Castor Labs\tKim Park\tOps\thttps://example.com/kim\towns ops\tx\n".encode())
+        cfg = self.premium_cfg({'prenamed_glob = ""': "prenamed_glob = " + json.dumps(pre)})
+        r = self.run_cc("warm", "--company", "Castor Labs", config=cfg)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("you have messaged (3 messages, last 2026-11-01)", r.stdout)
+        self.assertIn("[prenamed-cold] Kim Park", r.stdout)
+
+    def test_reach_merges_rows_for_one_person(self):
+        self.person("Pat Lee")
+        self.reach_tsv("Pat Lee\t\tpending\tinvite sent\nPat Lee\tpat@acme.example\t\tsignature\n")
+        r = self.run_cc("reach", "--apply")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        text = open(self.ppath("Pat Lee")).read()
+        self.assertIn('email: "pat@acme.example"', text)
+        self.assertIn('email_source: "reach.tsv: signature"', text)
+        self.assertIn("linkedin_degree: pending", text)
+        self.assertNotIn("ambiguous", r.stdout)
+
+    def test_batch_heading_mode_never_drops_a_draft(self):
+        path = os.path.join(self.tmp.name, "batch.md")
+        open(path, "w").write("# Apply Loop, Batch\n\n### 1. Jordan Sample, Acme Robotics\n#### Email\n"
+                              "Hi Jordan, saw the plant \u2014 big.\n#hiring is hard there.\n"
+                              "Would you have 10 min to tell me more?\n\n## Review\n| a |\n")
+        r = self.run_cc("check", "--batch", path, "--kind", "email")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("## 1. Jordan Sample, Acme Robotics", r.stdout)
+        self.assertIn("ERROR contains an em dash", r.stdout)
+
+    def test_names_match_without_accents_and_keep_other_scripts(self):
+        cc = load_cc()
+        self.assertEqual(cc.reach_key("Jos\u00e9  Ruiz"), cc.reach_key("Jose Ruiz"))
+        self.assertEqual(cc.reach_key("Zo\u00eb"), "zoe")
+        self.assertEqual(cc.reach_key("\u674e\u660e"), "\u674e\u660e")
+        self.assertTrue(cc.reach_key("\u0939\u093f\u0902\u0926\u0940"))  # never emptied
+        self.assertEqual(cc.norm_company("Soci\u00e9t\u00e9 G\u00e9n\u00e9rale"), cc.norm_company("Societe Generale"))
+        self.person("Jos\u00e9 Ruiz")
+        self.reach_tsv("Jose Ruiz\tjose@acme.example\t\tsite\n")
+        self.run_cc("reach", "--apply")
+        self.assertIn('email: "jose@acme.example"', open(self.ppath("Jos\u00e9 Ruiz")).read())
+
+    def test_strict_answers_keep_time_units(self):
+        r = self.run_cc("check", "--strict", "--kind", "answer", stdin="I am available 3 days a week from January.")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        o = self.run_cc("check", stdin="Hi Sam, we shipped it 6 weeks early. Would you have 10 min to tell me how?").stdout
+        self.assertIn("'6' is not on the Fact Sheet", o)
+
+    def test_writes_follow_symlinks_and_respect_read_only_and_mode(self):
+        self.person("Link Person", "Nowhere Inc")
+        elsewhere = os.path.join(self.tmp.name, "elsewhere")
+        os.makedirs(elsewhere)
+        target = os.path.join(elsewhere, "Link Person.md")
+        os.replace(self.ppath("Link Person"), target)
+        os.symlink(target, self.ppath("Link Person"))
+        r = self.run_cc("mark", "--person", "Link Person", "--outreach", "sent", "--date", "2026-10-01")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.islink(self.ppath("Link Person")))
+        self.assertIn("outreach: sent", open(target).read())
+        self.person("Mode Person", "Nowhere Inc")
+        os.chmod(self.ppath("Mode Person"), 0o640)
+        self.run_cc("mark", "--person", "Mode Person", "--outreach", "sent", "--date", "2026-10-01")
+        self.assertEqual(os.stat(self.ppath("Mode Person")).st_mode & 0o777, 0o640)
+        self.person("Locked Person", "Nowhere Inc")
+        self.run_cc("mark", "--person", "Locked Person", "--outreach", "sent", "--date", "2026-10-01")
+        lp = self.ppath("Locked Person")
+        os.chmod(lp, 0o444)
+        snap = open(lp, "rb").read()
+        r = self.run_cc("mark", "--person", "Locked Person", "--outreach", "replied")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("read-only", r.stderr)
+        r = self.run_cc("stale", "--apply", today="2026-11-30")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("WARN  skipped People/Locked Person.md: it is read-only", r.stdout)
+        self.assertEqual(open(lp, "rb").read(), snap)
+        os.chmod(lp, 0o644)
+
+    def test_protected_folders_are_never_written(self):
+        self.person("Kept Person", "Nowhere Inc")
+        self.run_cc("mark", "--person", "Kept Person", "--outreach", "sent", "--date", "2026-10-01")
+        snap = open(self.ppath("Kept Person"), "rb").read()
+        cfg = self.premium_cfg({'protected = ["Journal"]': 'protected = ["Journal", "People"]'})
+        r = self.run_cc("mark", "--person", "Kept Person", "--outreach", "replied", config=cfg)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("protected", r.stderr)
+        r = self.run_cc("stale", "--apply", today="2026-11-30", config=cfg)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("WARN  skipped People/Kept Person.md: it is in a protected folder", r.stdout)
+        self.reach_tsv("Kept Person\tkept@acme.example\t\tsite\n")
+        r = self.run_cc("reach", "--apply", config=cfg)
+        self.assertIn("protected folder", r.stdout)
+        self.assertEqual(open(self.ppath("Kept Person"), "rb").read(), snap)
+        r = self.run_cc("upsert-person", self.write_json("p.json", {
+            "name": "New Person", "company": "Acme Robotics", "source": "https://linkedin.com/in/x"}), config=cfg)
+        self.assertEqual(r.returncode, 2)
+        self.assertFalse(os.path.exists(self.ppath("New Person")))
+        cfg2 = self.premium_cfg({'protected = ["Journal"]': 'protected = ["Journal", "Career/Job Search/Runs"]'})
+        body = os.path.join(self.tmp.name, "run.md")
+        open(body, "w").write("A run.")
+        self.assertEqual(self.run_cc("log-run", "--mode", "scan", "--body-file", body, config=cfg2).returncode, 2)
+        self.assertFalse(os.path.isdir(os.path.join(self.v, "Career/Job Search/Runs")) and
+                         os.listdir(os.path.join(self.v, "Career/Job Search/Runs")))
+
+    def test_loop_due_skips_interviewing_companies(self):
+        self.company()
+        self.person()
+        self.run_cc("mark", "--person", "Pat Lee", "--outreach", "sent", "--channel", "note", "--date", "2026-11-01")
+        self.run_cc("applied", "--company", "Acme Robotics", "--role", "BizOps Associate", "--date", "2026-11-01")
+        self.assertIn("EMAIL DUE", self.run_cc("loop", "--due", "--days", "30", today="2026-11-10").stdout)
+        self.run_cc("mark", "--company", "Acme Robotics", "--status", "offer")
+        self.assertNotIn("EMAIL DUE", self.run_cc("loop", "--due", "--days", "30", today="2026-11-10").stdout)
+        self.assertNotIn("EMAIL DUE", self.run_cc("loop", today="2026-11-10").stdout)
+
+    def test_readme_update_sets_up_jsk(self):
+        readme = self.repo_file("README.md")
+        update = readme[readme.index("### Updating an existing install"):readme.index("### Using the review step")]
+        self.assertIn("alias jsk=", update)
+        self.assertIn("alias cc=", update)  # tells the user to remove the old line
+        self.assertIn("--email sent", update)
+
+    def test_mark_refuses_namesakes(self):
+        self.person("Jane Doe (Acme)", "Acme Robotics")
+        self.person("Jane Doe (Globex)", "Globex Power")
+        r = self.run_cc("mark", "--person", "Jane Doe", "--outreach", "sent")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("Jane Doe (Acme)", r.stderr)
+        self.assertIn("Jane Doe (Globex)", r.stderr)
+        self.assertEqual(self.run_cc("mark", "--person", "Jane Doe (Acme)", "--outreach", "sent").returncode, 0)
+
+    def test_one_line_checks_cover_unicode_line_breaks(self):
+        self.company()
+        r = self.run_cc("mark", "--company", "Acme Robotics", "--status", "talking", "--next-action", "call\u2028later")
+        self.assertEqual(r.returncode, 2)
+        self.person()
+        self.reach_tsv("Pat Lee\tpat@acme.example\t\tsite\u2029thread\n")
+        self.assertEqual(self.run_cc("reach").returncode, 2)
+
+    def test_reach_and_stale_report_written_and_skipped(self):
+        club = os.path.join(self.v, "Work/People/Sam Club.md")
+        open(club, "w").write("# Sam Club\n\n## Career outreach\n<!-- cc:career -->\n**Company:** [[Acme Robotics]]\n"
+                              "**Source:** https://example.com/sam\n<!-- /cc:career -->\n")
+        self.person("Pat Lee")
+        self.reach_tsv("Sam Club\tsam@acme.example\t\tsite\nPat Lee\tpat@acme.example\t\tsite\n")
+        r = self.run_cc("reach", "--apply")
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("WARN  skipped Work/People/Sam Club.md: it has no frontmatter", r.stdout)
+        self.assertIn("wrote 1, skipped 1", r.stdout)
+        self.assertIn('email: "pat@acme.example"', open(self.ppath()).read())
+        # a write error midway names the notes already written
+        self.person("Ann Early", "Nowhere Inc")
+        open(os.path.join(self.v, "Work/People/Zed Late.md"), "w").write(
+            "---\ntags:\n  - career/research\ncompany: \"[[Nowhere Inc]]\"\noutreach: sent\nlast_contact: 2026-10-01\n---\n# Z\n")
+        self.run_cc("mark", "--person", "Ann Early", "--outreach", "sent", "--date", "2026-10-01")
+        os.chmod(os.path.join(self.v, "Work/People"), 0o555)
+        try:
+            r = self.run_cc("stale", "--apply", today="2026-11-30")
+        finally:
+            os.chmod(os.path.join(self.v, "Work/People"), 0o755)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("already written: People/Ann Early.md", r.stdout + r.stderr)
+
+    def test_people_dirs_dedupe_by_real_path(self):
+        cfg = self.premium_cfg({'club = "Clubs/People"': 'club = "./People"'})
+        self.person()
+        self.run_cc("mark", "--person", "Pat Lee", "--outreach", "sent", "--date", "2026-11-10")
+        self.assertIn("People contacted: 1.", self.run_cc("metrics", today="2026-11-14", config=cfg).stdout)
+
+    def test_quoted_values_round_trip(self):
+        cc = load_cc()
+        for v in ("C:\\new\\path: here", 'say "hi": now', 'a\\"b', "plain"):
+            self.assertEqual(cc.parse_scalar(cc.yaml_value(v)), v)
+        self.company()
+        self.run_cc("mark", "--company", "Acme Robotics", "--status", "talking", "--next-action", "C:\\deck: v2")
+        for _ in range(2):
+            self.company()  # upsert-company parses and rewrites the whole frontmatter
+            self.run_cc("mark", "--company", "Acme Robotics", "--status", "talking")
+        self.assertIn('next_action: "C:\\\\deck: v2"', open(self.cpath()).read())
+
+    def test_negative_days_are_refused(self):
+        self.assertEqual(self.run_cc("due", "--days", "-1").returncode, 2)
+        self.assertEqual(self.run_cc("brief", "--days", "-1").returncode, 2)
+
+    def test_company_key_collisions_fall_back_to_exact_names(self):
+        self.company(name="Nova Systems")
+        self.company(name="Nova Technologies")
+        self.run_cc("mark", "--company", "Nova Systems", "--status", "interviewing")
+        self.person("Sys Person", "Nova Systems")
+        self.person("Tech Person", "Nova Technologies")
+        for name in ("Sys Person", "Tech Person"):
+            self.run_cc("mark", "--person", name, "--outreach", "sent", "--date", "2026-10-01")
+        out = self.run_cc("stale", today="2026-11-30").stdout
+        self.assertIn("Tech Person", out)
+        self.assertNotIn("Sys Person", out)
+        self.assertIn("share a matching name", self.run_cc("doctor").stdout)
+
+    def test_median_reply_time_is_the_true_median(self):
+        self.company(people=["Pat Lee", "Sam Kim"])
+        self.person()
+        self.person("Sam Kim")
+        for name, replied in (("Pat Lee", "2026-11-12"), ("Sam Kim", "2026-11-13")):
+            self.run_cc("mark", "--person", name, "--outreach", "sent", "--date", "2026-11-10")
+            self.run_cc("mark", "--person", name, "--outreach", "replied", "--date", replied)
+        self.assertIn("Median days to reply: 2.5 (n=2)", self.run_cc("metrics", today="2026-11-14").stdout)
+
+    def test_editor_refuses_flow_lists_and_commented_lists(self):
+        cc = load_cc()
+        self.assertIsNone(cc.edit_frontmatter("---\ntags: [a, b]\n---\n", {"tags": "x"}))
+        self.assertIsNone(cc.edit_frontmatter("---\ntags:\n# my tags\n  - a\n---\n", {"tags": "x"}))
+        self.assertIsNotNone(cc.edit_frontmatter("---\nok: 1\n# note\nother: 2\n---\n", {"ok": 3}))
 
 
 class SweepFilters(unittest.TestCase):

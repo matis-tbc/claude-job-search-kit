@@ -1,19 +1,17 @@
 ---
 name: career-coach
 description: |
-  A job-search coach for a new-grad or early-career search, driven by the user's own profile config.
-  Finds startups that posted jobs, raised money or launched something in the last 60 days, sweeps
-  public Greenhouse, Lever, Ashby and BambooHR boards for fresh business roles, ranks roles against
-  the user's lanes using only verified Fact Sheet numbers, names the 2 or 3 best people to contact at
-  each company with a source for every name (warm paths first), drafts short openers and form answers
-  in the user's voice, fills application forms in Claude in Chrome up to (never including) Submit, and
-  tracks applications and follow-ups in an Obsidian vault or plain folder.
-  Use this whenever the user asks to find jobs, roles, startups or companies to apply to, who to reach
-  out to or network with, draft a LinkedIn note, cold message or intro ask, prep or fill an application
-  form, log an application, check their pipeline or what is due, run the apply loop, follow up on
-  applications, check what is working ("metrics"), "career scan", "sweep", "who's hiring", "find me
-  companies like X", or anything about their job search, even if they do not say "career coach".
-  Never sends or submits anything and never spends paid credits.
+  A job-search coach for a new-grad or early-career search, driven by the user's profile config. Finds
+  startups with a job post, raise or launch in the last 60 days, sweeps public Greenhouse, Lever, Ashby
+  and BambooHR boards for fresh business roles, ranks them using only verified Fact Sheet numbers, names
+  the 2 or 3 best people to contact with a source for each (warm paths first), drafts short openers in
+  the user's own voice and reviews every draft before handover, fills forms in Claude in Chrome up to
+  Submit, and tracks applications in an Obsidian vault or plain folder.
+  Use whenever the user asks to find jobs or companies, who to reach out to, draft or review a LinkedIn
+  note, cold email or template, why nobody replies, prep or fill an application, log one, what is due,
+  the apply loop, "metrics", "career scan", "sweep", "who's hiring", "find me companies like X", or
+  anything about their job search, even if they do not say "career coach". Never sends or submits
+  anything and never spends paid credits.
 allowed-tools:
   - Read
   - Write
@@ -51,7 +49,8 @@ These exist because breaking any one of them costs the user something they canno
   company (round size, headcount) are fine when they come from a source you cite (`--allow`).
 - **Every person and every signal has a source URL.** A name from memory is not a lead. A title you
   inferred is marked `verify`. **Never guess an email address**; an email needs a public source URL.
-- **No em dashes** anywhere: notes, openers, answers, chat. Use commas, periods or colons. No emojis.
+- **No em dashes** anywhere: notes, openers, answers, chat. Use a comma or a period (a colon only in
+  answers and essays; in outreach it reads as a setup). No emojis.
 - **Never overwrite the user's own edits.** The script only rewrites `<!-- cc:... -->` blocks and
   machine-owned frontmatter keys. `status`, `next_action`, `next_date`, `priority`, `outreach`,
   `last_contact`, `next_touch` and the `## Notes` section belong to the user.
@@ -80,6 +79,7 @@ python3 -I ~/.claude/skills/career-coach/scripts/cc.py <cmd>
 ```bash
 python3 -I ~/.claude/skills/career-coach/scripts/cc.py doctor   # config, profile, vault paths, Fact Sheet counts, phase
 python3 -I ~/.claude/skills/career-coach/scripts/cc.py facts    # the verified facts you may cite; read before any draft
+python3 -I ~/.claude/skills/career-coach/scripts/cc.py brief    # START HERE: live loops, replies, ranked next steps
 python3 -I ~/.claude/skills/career-coach/scripts/cc.py status   # pipeline: stages, home-region share, due actions
 ```
 
@@ -143,8 +143,12 @@ most one company whose only signal is a job posting for every 4 on the list.
 | "apply: <url>", "fill the form" | **apply** | Form prep, essays written in full from the Story Bank, a cover letter per `references/cover-letter.md`, then fill in Claude in Chrome per `references/browser-apply.md` (up to five tabs); stop before Submit |
 | "apply loop", "who gets an email", "follow up on applications", "what's working", "metrics" | **apply loop** | `references/apply-loop.md`: `cc.py loop --due --days 3` for the next steps (EMAIL DUE, NOTE FIRST, APPLIED COLD), touch, apply, draft the day-3 emails, log with `mark --channel`, `--accepted`, `--email drafted` or `sent`, `--replied-via`; `cc.py metrics` for reply, accept and screen rates |
 | "stage the notes", "stage Jane" | **stage** | LinkedIn staging per `references/browser-apply.md`; stop before Send |
-| "where am I" | **status** | `cc.py status`, then advise the 3 next moves |
-| "what's due", "what do I follow up on" | **due** | `cc.py due` (`--days 7` for the week), then the 3 next moves |
+| "where am I", "what's next", start of a session | **brief** | `cc.py brief` (replies and live loops never fold away), then advise the 3 next moves. `cc.py status` for the full pipeline |
+| "what's due", "what do I follow up on" | **due** | `cc.py due` (`--days 7` for the week; items more than 7 days overdue that are not a live loop or a reply fold into one "stale: N" line, `--all` lists them), then the 3 next moves |
+| "review this email", "check my template", "is this good to send" | **review** | The review below on every draft or template the user gives you. For a draft the user wrote, edit surgically (`writing-rules.md`) |
+| "I sent 30 emails and got zero replies", "why is nobody replying" | **diagnose** | `references/cold-email-diagnosis.md` in order: deliverability, targeting, the message, timing, follow-up, measurement. Write the findings and the one change to test first into a note |
+| "clean up stale", "who's gone cold", "mark dormant" | **stale** | `cc.py stale` (dry run) lists people with outreach sent, no reply and no touch in 21+ days; `--apply` marks them dormant, only after the user says yes |
+| "how do I reach X", "is X connected", "I found X's email" | **reach** | Add a row to `Data/reach.tsv` (name, email, linkedin_degree, source; a published or given address only), then `cc.py reach` (dry run) and `cc.py reach --apply` |
 | "I applied to X", "submitted", "sent Jane" | **log** | confirm in the inbox if connected, then `cc.py applied` per role, `cc.py mark --channel ...` per person (see Logging) |
 | pastes a posting URL or text | **posting** | Steps 3 and 4 for that role, then 5 to 7 |
 | "refresh X" or a company note is stale | **refresh** | Steps 2 to 4 for known companies, signals and roles only |
@@ -192,20 +196,56 @@ search for alumni from `[warm] alumni` at the company (`references/people.md`).
 ### 6. Name 2 or 3 people
 Priority: warm paths; the manager who owns the team the user would join; at a company under about 50
 people, a founder (executives elsewhere only through an intro); then an alum on that team; a recruiter
-last. At most 2 contacted per company per batch, never the same text. Friends get a text in the
-user's words, not a LinkedIn draft (`references/people.md`). Warm beats senior. When the best path is an intro, the person
-record gets `via: <connector>`. Write each with `cc.py upsert-person <file.json>`; it refuses a row
+last. At most 2 contacted per company per batch, never the same text, each with their own question.
+Friends get a text in the user's words, not a LinkedIn draft (`references/people.md`). Warm beats
+senior. When the best path is an intro, the person record gets `via: <connector>`. Write each with `cc.py upsert-person <file.json>`; it refuses a row
 without a source.
 
 ### 7. Draft openers and answers
-Follow `references/openers.md` and `references/writing-rules.md`: a first-person take on one dated,
-real thing the company did (not a list of facts), one proof point from `cc.py facts`, and one closing
-ask that fits the phase ("Would you have 10 minutes for a call on X?"). Write a connection note (the
-config's note limit) and a message (120 words max), plus an email only if asked and a sourced address
-exists. Run every draft through `cc.py check --kind note|message --allow '<company number>'`; form
-answers and essays through `cc.py check --strict --kind answer`. The upsert runs the same check.
+Follow `references/writing-rules.md` and `references/openers.md`. **First ask the user for their take**
+on each company: one short question per company ("What do you make of their second test site?"), or three
+short takes to pick from. The take in the draft is the user's opinion in their words, never Claude's. Then
+write it like a text: that take on one dated, real thing the company did (not a list of facts), one proof
+point from `cc.py facts` said out loud, and one closing ask, "Would you have 10 min to <tell me X>?". Each person gets their own
+opening move and question. Write a connection note (one or two lines; the config's note limit is a
+ceiling) and a message (60 to 100 words), plus an email only if asked and a sourced address exists (2
+to 4 short lines, no links or attachments). Then run the review below before anything is handed over.
+Form answers and essays go through `cc.py check --strict --kind answer`. The upsert runs the same check.
 Essays and "why us" answers: written in full from the Story Bank, a different story per question,
 each ending with a lesson tied to the company. No brackets left. The user reads them before Submit.
+
+### Review before handing over
+
+Run this on every draft and every batch before the user sees it, and on every template the user asks to
+save. A draft that fails any part is rewritten, not handed over with a caveat.
+
+1. **Lint each draft.** `cc.py check --kind note|message|email --allow '<sourced company number>'`. Fix
+   every ERROR. Treat a voice WARN (old frame, weak ask, hedge, commas, long sentence, colon setup,
+   capitals, who sent you) as a rewrite, not a judgment call.
+2. **Compare the batch.** Put the drafts in one scratchpad file, each under a `=== Name, Company` line
+   (or one file per draft in a folder), and run `cc.py check --batch <path> --kind <kind>`. Fix every
+   ERROR (the same ask, the same first sentence) and every shared opening, subject or phrase.
+3. **Read it as the recipient**: someone who gets about 20 AI-written messages a day, reading on a phone
+   between meetings. Score each draft yes or no:
+
+| # | Question | Yes looks like |
+|---|---|---|
+| 1 | Specific to them? | Names their exact thing; could not go to another company with the name swapped |
+| 2 | Their own take? | One plain sentence of what the user thinks, not facts the recipient already knows |
+| 3 | One proof, said plainly? | One fact from `cc.py facts`, the way the user would say it out loud |
+| 4 | One ask? | The last sentence, "Would you have 10 min to <tell me X>?", with X specific |
+| 5 | Reads like a text? | Short sentences, normal capitals, nothing a person would not type |
+| 6 | Under length? | Note one or two lines; message 60 to 100 words; email 2 to 4 short lines |
+| 7 | Every claim sourced? | Each first-person claim ("I ran X", "it came down to Y") traces to a Fact Sheet row or a Story Bank story; anything else is cut, never invented |
+
+Pass is 7 of 7. Rewrite the failing part and score again until every draft passes. Put the scores in the
+batch note (the Apply Loop Batch template has the table) and hand over only drafts that passed, with one
+line per draft: "7/7, batch clean".
+
+**Templates are a ceiling, not a target.** When the user asks to save a template, fill it for 2 or 3 real
+people and run all three steps on the results. Keep only what passes. A template caps the parts and the
+length and never pads to fill them. Keep at most one fixed line (say, the "I applied for X" line of a
+follow-up, reworded per person) and leave the opening, the take and the ask blank for each person.
 
 ### 8. Log and report
 Write a run log with `cc.py log-run --mode <mode> --body-file <md>`: queries, companies kept and dropped
@@ -230,7 +270,10 @@ over for a specific purpose.
 The full cycle (touch, apply, email 3 days later, measure) is `references/apply-loop.md`; read it before
 any follow-up batch. Record the first-touch channel on every send: `mark --person X --outreach sent
 --channel note|inmail|open-profile|email|text|intro`. Later: `--accepted`, `--email drafted|sent`,
-`--replied-via linkedin|email|text|phone`, `--proof <tag>`, `--tier 1|2|3`.
+`--replied-via linkedin|email|text|phone`, `--proof <tag>`, `--tier 1|2|3`, `--variant <tag>` (which
+version of the message went out, set on the first-touch send of a round; a later `--email sent` keeps it,
+and a new round clears it; `metrics` compares variants, so change one thing at a time). A cold email that
+is the first touch: `mark --outreach sent --channel email` (it also records the email).
 Only on the user's say-so (or an ATS confirmation in their inbox). For each role submitted: `cc.py applied --company X --role "Title" --resume
 <exact PDF filename> [--url URL] [--also-url URL2] [--referral NAME] [--date YYYY-MM-DD]`. It adds a row
 to the company note's Applications block, moves `status` to `applied` (never backward), sets the
@@ -257,8 +300,10 @@ includes its EMAIL DUE and NOTE FIRST rows. `cc.py import-tracker
 - `references/sourcing.md`: where to find companies and signals, stage checks.
 - `references/scoring.md`: the fit rubric and the home-region share.
 - `references/people.md`: search recipes for hiring managers, founders and alumni; source rules.
-- `references/openers.md`: structure, phase asks, examples, character limits.
-- `references/writing-rules.md`: voice, concrete asks, outcome numbers, why-us answers, vetting.
+- `references/writing-rules.md`: write it like a text, the ask, one angle per person, subject lines,
+  follow-ups and timing, outcome numbers, why-us answers, vetting, and what changed in December 2026.
+- `references/openers.md`: structure, phase asks, opening moves, limits, examples.
+- `references/cold-email-diagnosis.md`: the checklist for "I sent 30 to 40 and got zero replies".
 - `references/browser-apply.md`: the Claude in Chrome playbook for forms (Greenhouse, Lever, Ashby
   mechanics) and LinkedIn staging.
 - `references/apply-loop.md`: the touch, apply, email, measure cycle and its runbook.

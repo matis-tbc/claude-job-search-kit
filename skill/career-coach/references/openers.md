@@ -1,73 +1,110 @@
 # Openers: short, specific, in the user's voice
 
-Read `writing-rules.md` first. An opener has exactly three parts. Anything else is cut.
+Read `writing-rules.md` first. It holds the rules (write it like a text, sendable as is, the ask, one
+angle per person, subject lines, follow-ups). This file is the structure, the phase asks, the limits and
+worked examples.
 
-1. **Hook**: one real thing *this company* did recently, specific enough that it could not be pasted
-   into a note to another company. Dated, with a URL kept in the person JSON (`hook`, `hook_date`,
-   `hook_url`). Inside 60 days is best; past 120 days, find a newer one.
-2. **Proof**: one or two facts about the user that map to *this role*, from `cc.py facts` only.
-3. **Ask**: one concrete, easy-to-say-yes ask that fits the phase.
+An opener has three parts. Anything else is cut.
+
+1. **Hook**: one real thing *this company* did recently, named exactly, plus the user's own take on it in
+   one plain sentence. Ask the user for the take before drafting (one question per company, or three short
+   options to pick from); it is their opinion, never Claude's. Specific enough that it could not be pasted into a note to another company. Dated,
+   with a URL kept in the person JSON (`hook`, `hook_date`, `hook_url`). Inside 60 days is best; past 120
+   days, find a newer one.
+2. **Proof**: one fact about the user that maps to *this role*, from `cc.py facts` only, said the way they
+   would say it out loud.
+3. **Ask**: one sentence, last: "Would you have 10 min to <tell me X>?", with X fitted to the phase and
+   the person.
 
 ## The ask by phase (`cc.py doctor` prints today's phase from the config)
 
 A role with an **open req** always gets the application ask, whatever the date. Otherwise:
 
-- **relationship**: the user is not asking for a job yet. Ask for 10 to 15 minutes to learn how the
-  team hires for this kind of role and when reqs open for their start date. No "I'm applying", no
-  referral ask: a polite no on timing burns the first impression.
-- **application**: name the open req, give graduation and start date, ask for a quick call with the
-  hiring manager or a referral.
+- **relationship**: the user is not asking for a job yet. Ask to learn how the team works or hires:
+  "Would you have 10 min to tell me how your ops team hires new grads?" No "I'm applying", no referral
+  ask: a polite no on timing burns the first impression.
+- **application**: name the open req and the start date in the message. Ask about the role ("Would you
+  have 10 min to tell me what the Business Operations Associate role owns in year one?") or for a
+  referral, plainly ("Would you be OK referring me for it?").
 - **close**: follow-ups and thank-yous only.
 
 Phase names, dates and advice text are whatever the config's `[[phases]]` say; the three above are the
 defaults the example config ships with.
 
-## Voice
+## Vary the opening move
 
-Match the config's `voice_samples`. Friendly, direct, a little casual, no corporate filler.
+Four moves. Within a batch, rotate them and never reuse a line. Two people at one company never get the
+same move or the same question.
 
-- "Hi <first name>," (or "Hey" for a peer, an alum or someone they have met).
-- Contractions, plain words, short sentences.
-- Name organizations in full the first time.
-- See the banned phrases in `writing-rules.md`; `cc.py check` warns on them.
+| Move | Sounds like |
+|---|---|
+| A question | "Why run field tests before the plant is even finished?" |
+| Your reason for writing | "I'm writing because your battery line runs without a second shift." |
+| A plain observation | "Saw Acme is testing at the second site before the plant is done." |
+| A shared link | "We both came through State's robotics club." |
+
+Then one sentence of take if the move did not already carry it ("Testing first is the fast way to find
+what breaks."), the proof, the ask.
 
 ## Proof points
 
-Build a small table for the user from `cc.py facts` in the first session, one line per role family
-(ops, BD, PM, GTM, finance), and reuse it. Re-run `cc.py facts` before each batch: a row can change.
-Keep wording no stronger than the row ("grew the budget to", not "raised").
+Build a small table for the user from `cc.py facts` in the first session, one line per role family (ops,
+BD, PM, GTM, finance), with the out-loud version next to the resume version, and reuse it. Re-run `cc.py
+facts` before each batch: a row can change. Keep wording no stronger than the row ("grew the budget to",
+not "raised"). Rotate the wording across a batch so no two drafts share a proof sentence.
 
 ## Formats and limits
 
-| Kind | Limit | When |
-|---|---|---|
-| `note` (LinkedIn connection note) | the config's note limit: 200 characters free, 300 Premium | Aim for the last 50 characters of the limit (250 to 300 with Premium) so the ask is a full sentence. Write it so it works alone |
-| `message` (LinkedIn DM or InMail) | 120 words, aim for 60 to 100 | After they accept, or with InMail |
-| `email` | 160 words; follow-up emails under 120 | The day-3 follow-up in `apply-loop.md`, or when asked; only to a sourced address |
-| `answer` (form answers, essays, bullets) | 300 words; always `--strict` | Every application answer |
+| Kind | Hard limit (`cc.py check` errors) | Aim | When |
+|---|---|---|---|
+| `note` (LinkedIn connection note) | the config's note limit: 200 characters free, 300 Premium | One or two lines. The limit is a ceiling, not a target | Works alone, before they accept |
+| `message` (LinkedIn DM or InMail) | 120 words | 60 to 100 words (`check` warns above 100) | After they accept, or with InMail |
+| `email` | 160 words | 2 to 4 short lines, 50 to 120 words (`check` warns above 120) | The day-3 email in `apply-loop.md`, or when asked; only to a sourced address; no links or attachments |
+| `answer` (form answers, essays, bullets) | 300 words; always `--strict` | the form's limit | Every application answer |
 
-Always produce `note` and `message`. Run each through
-`cc.py check --kind note|message --allow '<sourced company number>'` and fix every ERROR. The upsert
-refuses a failing draft.
+Always produce `note` and `message`. Run each through `cc.py check --kind note|message --allow '<sourced
+company number>'` and fix every ERROR, then run the whole batch through `cc.py check --batch` and the
+review in SKILL.md ("Review before handing over"). The upsert refuses a draft that fails `check`.
 
 ## Examples (fake person, fake companies)
 
-Every example opens with a first-person take, carries one proof and ends on the full-sentence ask.
+Each example uses a different opening move. The first two go to two people at the same company and ask
+different questions.
 
-Relationship phase, hiring manager at a hardware startup, cold, Premium note:
+Relationship phase, hiring manager at a hardware startup, cold note (a plain observation):
 
-> **note** (286 chars): Hi Jane, what I find interesting about the second test site is that you're testing in the field before the factory is done, which is the hard way and the fast way. I closed 12 corporate sponsors for State's robotics club. Would you have 10 minutes for a call on how your ops team hires?
+> **note**: Hi Jane, saw Acme is field testing at the second site before the plant is done. Bold call. I ran sponsorships for my school's robotics club. Would you have 10 min to tell me how your ops team hires?
 
-> **message**: Hi Jane, what I find interesting about the second test site is that it puts field testing ahead of the factory build, so the ops team has to run two schedules at once. That is the kind of work I want after I finish CS and Economics at State University in May. I led sponsorships for our robotics club and closed 12 corporate sponsors. Would you have 10 minutes for a call on how your operations team hires for August 2027 starts?
+Same company, someone already doing the job, message after they accept (a question):
 
-Application phase, open req, alum:
+> **message**: Hi Sam, why run field tests before the plant is even finished? My bet is you find what breaks a year sooner. I finish CS and Economics at State University in May and want to do ops at a hardware startup. I ran the build schedule and the sponsors for our robotics club. Would you have 10 min to tell me what a normal week looks like on the ops team?
 
-> **note**: Hey Sam, fellow State grad here. I applied for the Business Operations Associate role. To me the best part of it is owning planning across two sites in year one. I ran sponsorships for our robotics club for 2+ years. Would you have 10 minutes for a call on what the role owns first?
+Application phase, open req, alum (a shared link):
 
-Day-3 follow-up email after applying (template and timing in `apply-loop.md`):
+> **note**: Hey Sam, we both came through State's robotics club. I just applied for the Business Operations Associate role at Globex. Would you have 10 min to tell me what that role owns in its first year?
 
-> Hi Sam, I applied for the Business Operations Associate role and sent you a note on LinkedIn, so I'm following up here. What I find interesting about the new Springfield line is that it doubles output without a second shift, which makes planning the bottleneck. I closed 12 corporate sponsors for our robotics club. I finish at State University in May. My resume is attached. Would you have 10 minutes for a call on what the role owns first?
+Day-3 follow-up email after applying (your reason for writing; template and timing in `apply-loop.md`):
+
+> Subject: Your Springfield line
+>
+> Hi Sam,
+>
+> Following up on my LinkedIn note. I applied for the Business Operations Associate role last week.
+>
+> Doubling output on the Springfield line without a second shift makes planning the bottleneck. That's the part I want to work on.
+>
+> I ran sponsorships and the build schedule for our robotics club.
+>
+> Would you have 10 min to tell me what the role owns first?
 
 Intro ask to a connector, batched:
 
-> Hey Riley, hope the new role is going well. I'm lining up conversations for after I graduate in May, and two companies I'm most interested in are Acme Robotics and Globex Systems. Do you know Jordan Sample at Acme well enough to intro me? I'd want 10 minutes to learn how their ops team hires. Happy to send a short blurb you can forward.
+> Hey Riley, hope the new job is going well. I'm trying to talk to a few people at Acme Robotics before I graduate in May. I can send you a short blurb to forward. Do you know Jordan Sample there well enough to intro me?
+
+A calendar invite after they say yes: title `Alex + Jordan`, description `Looking forward to hearing how
+you set up testing at the second site`. No greeting, no sign-off.
+
+## Before you hand them over
+
+Run the review in SKILL.md: `cc.py check` on each draft, `cc.py check --batch` on the batch, and the
+seven-question read as a recipient who gets 20 AI-written messages a day. Hand over only what passes.

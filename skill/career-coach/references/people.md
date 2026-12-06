@@ -18,8 +18,8 @@ there is one. Fewer good names beat more weak ones.
    only through an intro.
 4. **A recruiter**, last, and only the one who owns that team or early-career hiring.
 
-At most 2 people per company per batch, each with a draft written for them. Never the same text to two
-people. Before staging, confirm the person still holds the title: people move.
+At most 2 people per company per batch, each with a draft written for them and their own question.
+Never the same text to two people. Before staging, confirm the person still holds the title: people move.
 
 **Friends are not leads.** Anyone the user knows personally gets a text in the user's own words, not a
 LinkedIn draft. A 1st-degree connection is usually an acquaintance, so ask which ones are friends before

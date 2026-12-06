@@ -4,7 +4,9 @@
 Subcommands:
   doctor          check vault paths, Fact Sheet, data files, search phase (--net also probes ATS APIs)
   facts           print usable (verified) facts from the Fact Sheet; --all shows blocked rows too
-  check           lint an opener: em dashes, length, and every number against the Fact Sheet
+  check           lint a draft: em dashes, length, old template frames, weak asks, hedges, long or comma-heavy
+                  sentences, and every number against the Fact Sheet; --batch also compares drafts with each
+                  other (same opening, same ask, shared phrases)
   jobs            list open roles for a company from Greenhouse, Lever or Ashby with posted dates
   sweep           every board in Data/ats.tsv at once: business roles posted in the last N days
   questions       the application form questions for one Greenhouse or Lever posting
@@ -17,8 +19,12 @@ Subcommands:
   mark            record what the user did: --person X --outreach sent, or --company X --status talking
   applied         record an application on the company note (status, follow-up date, Applications block)
   due             one list of company next_date, person next_touch and application follow-ups due within N days
+  brief           one screen to start a session: live loops, replies, ranked next steps, pipeline
+  stale           people with outreach sent, no reply and no touch in 21+ days; --apply marks them dormant
+  reach           fill email and linkedin_degree on People notes from Data/reach.tsv and Connections.csv
   loop            the Apply Loop: per person, note sent, application, follow-up email, reply and the next step
-  metrics         reply, accept and screen rates by week, channel, person kind, warm path, tier, proof and style
+  metrics         reply, accept and screen rates by week, channel, person kind, warm path, tier, proof, style
+                  and variant
   lint            scan skill-written notes for em dashes, missing sources, broken markers and bad enum values
   import-tracker  --dry-run: print the `applied` calls the Application Tracker table implies
   init            write a starter config file (never overwrites one that exists)
@@ -35,7 +41,11 @@ import html
 import json
 import os
 import re
+import stat
+import statistics
 import sys
+import tempfile
+import unicodedata
 import urllib.error
 import urllib.request
 
@@ -161,6 +171,7 @@ CONFIG_DEFAULTS = {
         "max_years": 2, "families": ["ops", "bd", "fin", "pm", "gtm"],
     },
     "linkedin": {"premium": False, "note_limit": 0},
+    "writing": {"burned_phrases": []},
     "warm": {"people_dirs": {}, "org_contact_globs": [], "prenamed_glob": "", "alumni": []},
     "lanes": [],
     "phases": [],
@@ -217,7 +228,8 @@ def configure(cfg):
         "resume_dir": p["resume_dir"],
     }
     labels = dict(cfg["warm"].get("people_dirs") or {})
-    PEOPLE_LABELS = {v.rstrip("/"): k for k, v in labels.items()}
+    PATHS["people"] = os.path.normpath(PATHS["people"])
+    PEOPLE_LABELS = {os.path.normpath(v): k for k, v in labels.items()}
     PEOPLE_DIRS = [PATHS["people"]] + [d for d in PEOPLE_LABELS if d != PATHS["people"]]
     ORG_GLOBS = list(cfg["warm"].get("org_contact_globs") or [])
     PRENAMED_GLOB = os.path.expanduser(os.environ.get("CAREER_PRENAMED_GLOB") or cfg["warm"].get("prenamed_glob") or "")
@@ -260,7 +272,7 @@ CADENCE = {
 CHANNELS = ["note", "inmail", "open-profile", "email", "text", "intro"]
 REPLY_VIA = ["linkedin", "email", "text", "phone"]
 LOOP_KEYS = ["channel", "sent_on", "accepted_on", "email_drafted", "email_on", "replied_on", "replied_via",
-             "proof", "tier", "earlier_rounds"]
+             "proof", "tier", "variant", "earlier_rounds"]
 
 
 def cadence_date(event, day):
@@ -288,7 +300,14 @@ def vault_root(args, create=False):
     if not os.path.isdir(root):
         die(f"vault not found at {root}. Fix: run `cc.py setup` to create it, or correct [paths] vault in "
             f"{config_path()}.")
+    global VAULT_REAL, PROTECTED_REAL
+    VAULT_REAL = os.path.realpath(root)
+    PROTECTED_REAL = [os.path.realpath(os.path.join(root, os.path.expanduser(str(d))))
+                      for d in (CFG or {}).get("paths", {}).get("protected") or [] if str(d).strip()]
     return root
+
+
+VAULT_REAL, PROTECTED_REAL = "", []
 
 
 def vp(root, key):
@@ -326,15 +345,176 @@ def search_phase(day=None):
 # ---------------------------------------------------------------- frontmatter
 
 def split_frontmatter(text):
-    if text.startswith("---\n"):
-        end = text.find("\n---", 4)
-        if end != -1:
-            fm = text[4:end]
-            body = text[end + 4:]
-            if body.startswith("\n"):
-                body = body[1:]
+    """(frontmatter text, body). Accepts LF or CRLF line ends and a UTF-8 byte order mark."""
+    t = text[1:] if text.startswith("\ufeff") else text
+    m = re.match(r"---[ \t]*\r?\n", t)
+    if m:
+        close = re.search(r"^---[ \t]*\r?$", t[m.end():], re.M)
+        if close:
+            fm = t[m.end():m.end() + close.start()]
+            body = t[m.end() + close.end():]
+            body = body[2:] if body.startswith("\r\n") else body[1:] if body.startswith("\n") else body
             return fm, body
     return None, text
+
+
+def read_raw(path):
+    """A note's exact text, or None when it is not valid UTF-8. Writers use this: a note is never written back
+    from a guessed decoding."""
+    try:
+        with open(path, "rb") as f:
+            return f.read().decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+class NoteRefused(Exception):
+    """A note the script must not write: read-only, or inside a [paths] protected folder."""
+
+    def __init__(self, path, reason):
+        super().__init__(reason)
+        self.path, self.reason = path, reason
+
+
+def eol_style(text):
+    """The note's line ending, from its first line: CRLF or LF."""
+    i = text.find("\n")
+    return "\r\n" if i > 0 and text[i - 1] == "\r" else "\n"
+
+
+def to_lf(text):
+    return text.replace("\r\n", "\n")
+
+
+def protected_reason(path):
+    real = os.path.realpath(path)
+    for d in PROTECTED_REAL:
+        if real == d or real.startswith(d + os.sep):
+            shown = os.path.relpath(d, VAULT_REAL) if VAULT_REAL else d
+            return f"it is in a protected folder ({shown}, [paths] protected)"
+    return None
+
+
+def write_text_atomic(path, text, match_eol=False):
+    """Write through a temp file next to the real file (a symlinked note stays a symlink), fsync it, then
+    os.replace, so a crash never leaves half a note. Keeps the file's permissions. Refuses a read-only note and
+    anything in a [paths] protected folder (NoteRefused). match_eol=True: the text is LF and is written back
+    with the file's own line ending."""
+    real = os.path.realpath(path)
+    why = protected_reason(real)
+    if why:
+        raise NoteRefused(path, why)
+    exists = os.path.exists(real)
+    if exists and not os.access(real, os.W_OK):
+        raise NoteRefused(path, "it is read-only")
+    if match_eol and exists and eol_style(read_raw(real) or "") == "\r\n":
+        text = to_lf(text).replace("\n", "\r\n")
+    if exists:
+        mode = stat.S_IMODE(os.stat(real).st_mode)
+    else:
+        mask = os.umask(0)
+        os.umask(mask)
+        mode = 0o666 & ~mask
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(real), prefix=".cc-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(text.encode("utf-8"))
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, real)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+UNSAFE_FM = "its frontmatter cannot be edited line by line (a repeated key, or a list or block where one value goes)"
+
+
+def edit_frontmatter(text, updates=None, remove=(), create=False):
+    """Set or remove top-level keys by editing only their own lines in the raw frontmatter. Every other byte
+    (odd keys, comments, block values, nested maps, line ends, the body) stays as it was. Returns the new text,
+    or None when that cannot be done safely: no closing ---, a target key that appears twice, or a target whose
+    value is a list, a map or a block. With create=True a note without frontmatter gets a new block on top."""
+    updates = dict(updates or {})
+    if any(isinstance(v, (list, dict)) for v in updates.values()):
+        return None  # only one-line values are written this way
+    bom = "\ufeff" if text.startswith("\ufeff") else ""
+    text = text[len(bom):]
+    lines = text.splitlines(keepends=True)
+    nl = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+
+    def fmt(key, value):
+        val = yaml_value(value)
+        return (f"{key}: {val}" if val != "" else f"{key}:") + nl
+
+    if not lines or lines[0].rstrip("\r\n").rstrip() != "---":
+        if not create:
+            return None
+        return bom + "---" + nl + "".join(fmt(k, v) for k, v in updates.items()) + "---" + nl + text
+    close = next((i for i in range(1, len(lines)) if lines[i].rstrip("\r\n").rstrip() == "---"), None)
+    if close is None:
+        return None
+    fm = lines[1:close]
+
+    def where(key):
+        return [i for i, line in enumerate(fm) if re.match(re.escape(key) + r":(?:[ \t]|\r?$)", line)]
+
+    for key in list(updates) + list(remove):
+        idx = where(key)
+        if len(idx) > 1:
+            return None
+        if idx:
+            value = fm[idx[0]].split(":", 1)[1].strip()
+            j = idx[0] + 1
+            while j < len(fm) and (not fm[j].strip() or fm[j].lstrip().startswith("#")):
+                j += 1  # a comment or a blank line can sit between a key and its list items
+            nxt = fm[j] if j < len(fm) else ""
+            if value[:1] in ("|", ">", "[", "{") or nxt[:1] in (" ", "\t", "-"):
+                return None
+    for key in remove:
+        idx = where(key)
+        if idx:
+            del fm[idx[0]]
+    for key, value in updates.items():
+        idx = where(key)
+        if idx:
+            fm[idx[0]] = fmt(key, value)
+        else:
+            fm.append(fmt(key, value))
+    return bom + "".join([lines[0]] + fm + lines[close:])
+
+
+def frontmatter_problem(text):
+    t = text.lstrip("\ufeff")
+    if not re.match(r"---[ \t]*\r?\n", t):
+        return "it has no frontmatter (no --- block at the top). Run mark on it once, or add the block by hand"
+    if split_frontmatter(t)[0] is None:
+        return "its frontmatter has no closing --- line"
+    return UNSAFE_FM
+
+
+def update_note(path, updates, remove=(), create=False, body_fn=None):
+    """Edit only the given frontmatter lines of one note (and its body through body_fn), then write it
+    atomically. Returns None when done, else the reason the note was left alone. Other write errors raise."""
+    text = read_raw(path)
+    if text is None:
+        return "it is not valid UTF-8"
+    new = edit_frontmatter(text, updates, remove, create)
+    if new is None:
+        return frontmatter_problem(text)
+    if body_fn:
+        fm, body = split_frontmatter(new)
+        head = new[:len(new) - len(body)] if fm is not None else ""
+        edited = body_fn(to_lf(body))  # managed blocks are matched on LF; the file keeps its own line ending
+        new = head + (edited.replace("\n", "\r\n") if eol_style(text) == "\r\n" else edited)
+    if new != text:
+        try:
+            write_text_atomic(path, new)
+        except NoteRefused as e:
+            return e.reason
+    return None
 
 
 def parse_scalar(v):
@@ -343,7 +523,9 @@ def parse_scalar(v):
         return ""
     if (v.startswith('"') and v.endswith('"')) or (v.startswith("'") and v.endswith("'")):
         inner = v[1:-1]
-        return inner.replace('\\"', '"') if v[0] == '"' else inner.replace("''", "'")
+        if v[0] == "'":
+            return inner.replace("''", "'")
+        return re.sub(r'\\(["\\])', r"\1", inner)  # undo exactly what yaml_value escapes: \" and \\
     if v in ("true", "false"):
         return v == "true"
     if re.fullmatch(r"-?\d+", v):
@@ -437,8 +619,24 @@ SUFFIXES = {"inc", "llc", "ltd", "corp", "corporation", "co", "company", "the", 
             "technology", "industries", "labs", "systems", "group", "holdings", "hq"}
 
 
+def company_name(value):
+    """'[[Companies/Acme Inc|Acme]]' or '"[[Acme]]"' -> the company's own name."""
+    s = str(value or "").strip().strip('"').strip("'").strip()
+    m = re.fullmatch(r"\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]", s)
+    return m.group(1).rsplit("/", 1)[-1].strip() if m else s
+
+
+def fold_accents(text):
+    """Casefolded, with accents removed (NFKD, combining marks dropped): 'Jos\u00e9' and 'Jose' compare equal.
+    Letters in other scripts stay; if dropping marks would empty a word, the marks stay."""
+    s = unicodedata.normalize("NFKD", str(text or "")).casefold()
+    bare = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    return unicodedata.normalize("NFKC", bare if re.search(r"[^\W_]", bare) or not re.search(r"[^\W_]", s) else s)
+
+
 def norm_company(name):
-    s = re.sub(r"[^a-z0-9 ]+", " ", (name or "").lower().replace("&", " and "))
+    s = fold_accents(company_name(name)).replace("&", " and ")
+    s = re.sub(r"[^\w ]+|_", " ", s)
     toks = [t for t in s.split() if t not in SUFFIXES]
     return " ".join(toks)
 
@@ -594,12 +792,51 @@ def cmd_facts(args):
 
 # ---------------------------------------------------------------- check
 
-SLOP = ["hope this finds you well", "hope this message finds you", "i'm passionate", "i am passionate",
-        "delve", "game-changer", "game changer", "synergy", "pick your brain", "i came across your profile",
-        "thrilled", "leverage my", "esteemed", "i am writing to", "touch base", "circle back",
-        "fast-paced environment", "rockstar", "ninja", "excited to connect"]
-HEDGES = ["i'd guess", "i would guess", "seems like", "looks like", "reads like", "i'm not sure but"]
+# Stock phrases: (what the warning shows, the pattern). Patterns match word forms too ("synergies").
+SLOP = [("hope this finds you well", r"hope this (?:message |email |note )?finds you"),
+        ("passionate", r"passionate\w*"), ("delve", r"delv(?:e|es|ed|ing)"), ("game-changer", r"game[- ]chang\w*"),
+        ("synergy", r"synerg\w*"), ("pick your brain", r"pick your brain"), ("came across", r"came across"),
+        ("thrilled", r"thrilled"), ("leverage my", r"leverag\w* my"), ("esteemed", r"esteemed"),
+        ("I am writing to", r"i am writing to"), ("touch base", r"touch(?:ing)? base"),
+        ("circle back", r"circl\w* back"), ("fast-paced environment", r"fast[- ]paced environment"),
+        ("rockstar", r"rock ?stars?"), ("ninja", r"ninjas?"), ("excited to connect", r"excited to connect"),
+        ("just following up", r"just following up"), ("just checking in", r"just checking in"),
+        ("bumping this", r"bumping this"), ("my name is", r"my name is"), ("spearheaded", r"spearhead\w*"),
+        ("I am confident", r"i(?: am|'m) confident"), ("valuable addition", r"valuable addition"),
+        ("business acumen", r"business acumen")]
+HEDGES = ["i'd guess", "i would guess", "seems like", "looks like", "reads like", "i'm not sure but", "i think",
+          "must be", "i was wondering if", "just wanted to", "sorry to bother"]
+# Template frames that recipients called out as AI-written in Dec 2026 (writing-rules.md, "What changed
+# in December 2026").
+# Add your own burned lines in the config: [writing] burned_phrases.
+OLD_FRAMES = ["what i find interesting about", "what i find interesting is", "to me the", "to me, the", "gets real",
+              "is the kind of", "is exactly the kind", "is the seat i want", "is the work i want", "the stretch of",
+              "sits between", "is the move i want to understand", "what i can't figure out from the outside"]
+# Asks that read as filler. The ask is one sentence: "Would you have 10 min to <tell me X>?"
+OLD_ASKS = ["open to a call", "open to a quick call", "open to a quick chat", "open to chatting", "open to connecting",
+            "10 min sometime", "10 minutes sometime", "got 10 min", "happy to hop on", "hop on a call",
+            "hop on a quick call", "works for me", "would love to connect", "love to connect",
+            "let me know if you'd like to chat", "let me know if you're open", "happy to meet", "grab coffee",
+            "grab a coffee", "for a call on", "for a quick call on"]
+SUBJECT_ABOUT_ME = ["seeking", "opportunit", "introduction", "inquiry", "resume", "from a "]
 LIMITS = {"note": ("chars", 200), "message": ("words", 120), "email": ("words", 160), "answer": ("words", 300)}
+SOFT_WORDS = {"message": (100, "60 to 100 words"), "email": (120, "50 to 120 words, 2 to 4 short lines")}
+OUTREACH_KINDS = ("note", "message", "email")
+MAX_COMMAS = 2           # a sentence with more commas than this reads as written, not typed
+MAX_SENTENCE_WORDS = 27  # and so does a sentence longer than this
+SENT_SPLIT_RE = re.compile(r"(?<=[.?!])\s+|\n+")
+WORD_RE = re.compile(r"\b\w[\w'’-]*\b")
+GREETING_RE = re.compile(r"^\s*(?:hi|hey|hello|dear|good (?:morning|afternoon|evening))\b"
+                         r"[^\n,!.?]{0,40}(?:[,!.]|\n)\s*", re.I)
+NO_NAME_RE = re.compile(r"^\s*(?:(?:dear|hi|hello|hey|greetings)[ ,]+(?:hiring (?:team|managers?)|recruit\w*(?: team)?|"
+                        r"(?:the )?team|sirs?(?: or madam)?|madam|there|all|everyone|friend)\b|"
+                        r"to whom it may concern)", re.I)
+LINK_RE = re.compile(r"https?://|\bwww\.|linkedin\.com/", re.I)
+ATTACH_RE = re.compile(r"\battach\w*|\benclos(?:ed|ing)\b", re.I)
+LINE_BREAK_RE = re.compile("[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")  # what str.splitlines splits on
+MIN_RE = re.compile(r"\s*-?\s*(?:min|mins|minute|minutes)\b", re.I)
+ASSIGNMENT_RE = re.compile(r"\b(?:suggested|recommended) (?:that )?i\b|\btold me to (?:reach out|contact|talk|email)|"
+                           r"\breferred me to you\b", re.I)
 
 
 def note_limit():
@@ -608,38 +845,129 @@ def note_limit():
     return int(li.get("note_limit") or (300 if li.get("premium") else 200))
 
 
+def burned_phrases():
+    """The user's own retired template lines, from [writing] burned_phrases in the config (a list, or one string)."""
+    raw = ((CFG or {}).get("writing") or {}).get("burned_phrases") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    return [str(p).lower().replace("’", "'") for p in raw if str(p).strip()]
+
+
+def split_subject(text):
+    """('subject', body) when the draft starts with a 'Subject:' (or '**Subject:**') line, else ('', text)."""
+    m = re.match(r"\s*(?:\*\*)?subject:(?:\*\*)?[ \t]*(.*?)[ \t]*(?:\r?\n|$)", text, re.I)
+    return (m.group(1).strip(), text[m.end():].strip()) if m else ("", text.strip())
+
+
+def sentence_at(text, pos):
+    """The sentence (or line) of text that contains position pos."""
+    for m in re.finditer(r"[^.?!\n]+[.?!]*", text):
+        if m.start() <= pos < m.end():
+            return m.group(0)
+    return ""
+
+
+def sentences(body):
+    return [s.strip() for s in SENT_SPLIT_RE.split(body) if s.strip()]
+
+
+def has(low, phrase):
+    """Phrase match on word edges, so 'i think' does not fire inside 'hi thinkers'."""
+    return re.search(r"(?<![\w'])" + re.escape(phrase) + (r"(?![\w'])" if phrase[-1:].isalnum() else ""), low)
+
+
+def is_hedge(low, phrase):
+    """A hedge phrase used as a hedge: 'it looks like the plant is late' is one, 'what a normal week looks
+    like' is not (what or how within 4 words before it)."""
+    for m in re.finditer(r"(?<![\w'])" + re.escape(phrase) + r"(?![\w'])", low):
+        if phrase == "looks like" and re.search(r"\b(?:what|how)\b(?:[^\w.?!\n]+[\w']+){0,4}[^\w.?!\n]*$",
+                                                 low[:m.start()]):
+            continue
+        return True
+    return False
+
+
+def voice_warnings(text, subject="", kind="message"):
+    """The 'write it like a text' checks for notes, messages and emails (references/writing-rules.md)."""
+    warns = []
+    low = text.lower().replace("’", "'")
+    for p in OLD_FRAMES:
+        if has(low, p):
+            warns.append(f"old template frame '{p}'. Recipients spot it as AI. Say it plainly, like a text.")
+    for p in burned_phrases():
+        if has(low, p):
+            warns.append(f"burned phrase '{p}' (from [writing] burned_phrases). Write this line fresh.")
+    for p in OLD_ASKS:
+        if has(low, p):
+            warns.append(f"weak ask '{p}'. Use one clean sentence: 'Would you have 10 min to <tell me X>?'")
+    sents = sentences(text)
+    for s in sents:
+        if s.count(",") > MAX_COMMAS:
+            warns.append(f"{s.count(',')} commas in one sentence ('{s[:40]}...'). One comma per sentence at most.")
+        n = len(WORD_RE.findall(s))
+        if n > MAX_SENTENCE_WORDS:
+            warns.append(f"a {n}-word sentence ('{s[:40]}...'). Split it: short sentences read as a person.")
+    if re.search(r"[A-Za-z]\s?:[ \t]+\S", text):
+        warns.append("colon setup ('X: Y'). Say it as two plain sentences.")
+    if re.search(r"[a-z]", text) and not re.search(r"[A-Z]", text):
+        warns.append("all lowercase. Use normal capitals: casual, not careless.")
+    opening = (sentences(GREETING_RE.sub("", text, count=1)) or [""])[0]
+    if ASSIGNMENT_RE.search(opening):
+        warns.append("opens with who sent you. Lead with your own reason; credit a referrer briefly, later.")
+    if NO_NAME_RE.search(text):
+        warns.append("no-name greeting. Use their first name: 'Hi Jordan,'.")
+    if kind in ("note", "email"):
+        if LINK_RE.search(text):
+            warns.append("link in a first email or note. Leave links out until they reply.")
+        if ATTACH_RE.search(text):
+            warns.append("attachment mention. Leave the resume out of a first email; send it when they reply.")
+    if subject:
+        if len(WORD_RE.findall(subject)) > 8:
+            warns.append(f"subject is {len(WORD_RE.findall(subject))} words. Use a short phrase about their thing.")
+        hit = next((w for w in SUBJECT_ABOUT_ME if w in subject.lower()), None)
+        if hit:
+            warns.append(f"subject is about you ('{hit.strip()}'). Make it a short phrase about their thing.")
+    return warns
+
+
 def lint_text(text, kind, rows, allow=(), strict=False):
     """Errors and warnings for one draft. strict=True (resume bullets, form answers, essays) turns every
-    number that is not on a usable Fact Sheet row, not --allow'ed and not a year or a time ask into an ERROR."""
+    number that is not on a usable Fact Sheet row, not --allow'ed and not a year or the ask's own '10 min' into
+    an ERROR. A first line 'Subject: ...' is left out of the length but checked like the rest."""
     errors, warns = [], []
-    if EM_DASH_RE.search(text):
-        errors.append("contains an em dash (or a spaced en dash). Rewrite with a comma, period or colon.")
+    outreach = kind in OUTREACH_KINDS
+    subject, body = split_subject(text) if outreach else ("", text)
+    full = f"{subject}\n{body}" if subject else body
+    if EM_DASH_RE.search(full):
+        errors.append("contains an em dash (or a spaced en dash). Rewrite with a comma or a period."
+                      if outreach else "contains an em dash (or a spaced en dash). Rewrite with a comma, period "
+                                       "or colon.")
     unit, limit = LIMITS.get(kind, ("words", 160))
     if kind == "note":
         limit = note_limit()
-    size = len(text) if unit == "chars" else len(re.findall(r"\b\w[\w'’-]*\b", text))
+    size = len(body) if unit == "chars" else len(WORD_RE.findall(body))
     if size > limit:
         errors.append(f"{kind} is {size} {unit}; limit is {limit}.")
-    elif kind == "note" and size < limit - 50:
-        warns.append(f"note is {size} chars; aim for {limit - 50} to {limit} so the ask is a full sentence.")
-    if kind in ("note", "message", "email") and not text.rstrip().endswith("?"):
-        warns.append("does not end on a question. End with one full-sentence ask, e.g. "
-                     "'Would you have 10 minutes for a call on <their thing>?'")
-    low = text.lower()
-    for h in HEDGES:
-        if h in low:
-            warns.append(f"hedge '{h}'. State the observation plainly.")
+    elif kind in SOFT_WORDS and size > SOFT_WORDS[kind][0]:
+        warns.append(f"{kind} is {size} words; aim for {SOFT_WORDS[kind][1]}. Limits are ceilings, not targets.")
+    if outreach and not body.rstrip().endswith("?"):
+        warns.append("does not end on a question. End with one ask: 'Would you have 10 min to <tell me X>?'")
+    low = full.lower().replace("’", "'")
+    if outreach:
+        for h in HEDGES:
+            if is_hedge(low, h):
+                warns.append(f"hedge '{h}'. State the observation plainly.")
     usable, blocked = fact_number_sets(rows)
     allow_keys = set()
     for a in allow:
         allow_keys |= {k for _, k in number_keys(a)} or {a}
-    for m in NUM_RE.finditer(text):
+    for m in NUM_RE.finditer(full):
         disp = m.group(0).strip()
         key = number_keys(disp)[0][1] if number_keys(disp) else disp
         bare = key.rstrip("%x")
         if key in allow_keys:
             continue
-        ctx = text[max(0, m.start() - 45): m.end() + 45].lower()
+        ctx = full[max(0, m.start() - 45): m.end() + 45].lower()
         hit = next((label for keys, kws, label in blocked
                     if key in keys and any(re.search(rf"\b{re.escape(w)}", ctx) for w in kws)), None)
         if hit:
@@ -654,22 +982,181 @@ def lint_text(text, kind, rows, allow=(), strict=False):
             continue
         if bare.isdigit() and 1990 <= int(bare) <= 2035:
             continue  # years
-        if re.match(r"\s*(-|\s)?(min|minute|minutes|hour|hours|day|days|week|weeks)\b", text[m.end():], re.I):
-            continue  # time asks like 15 minutes
+        if outreach:
+            if MIN_RE.match(full[m.end():]) and sentence_at(full, m.start()).rstrip().endswith("?"):
+                continue  # the ask's own "10 min"; "cut it from 45 to 20 minutes." is a claim and gets checked
+        elif re.match(r"\s*(-|\s)?(min|minute|minutes|hour|hours|day|days|week|weeks)\b", full[m.end():], re.I):
+            continue  # answers: "3 days a week", "2 weeks' notice" are availability, not claims
         msg = (f"'{disp}' is not on the Fact Sheet. Fine only if it is a sourced fact about the "
                f"company (pass --allow '{disp}'); otherwise remove it.")
         (errors if strict else warns).append(msg)
-    low = text.lower()
-    for p in SLOP:
-        if p in low:
-            warns.append(f"stock phrase '{p}'. Say it the way you would say it out loud.")
+    for label, pat in SLOP:
+        if re.search(r"(?<![\w'])" + pat + r"(?![\w'])", low):
+            warns.append(f"stock phrase '{label}'. Say it the way you would say it out loud.")
+    if outreach:
+        warns += voice_warnings(body, subject, kind)
     return errors, warns, size
 
 
+# ---------------------------------------------------------------- check --batch: no shared skeleton
+
+BATCH_MARK_RE = re.compile(r"^={3,}[ \t]*(.*?)[ \t=]*$")
+OPEN_WORDS = 3     # drafts whose first sentence starts with the same 3 words share an opening move
+PHRASE_WORDS = 5   # a 5-word run that appears in two drafts is a shared skeleton line
+I_FORMS = {"I", "I'm", "I've", "I'd", "I'll"}
+FILLER = {"i", "i'm", "a", "an", "the", "to", "and", "of", "in", "on", "for", "at", "is", "it", "you", "your", "my",
+          "me", "we", "our", "that", "this", "with", "be", "was", "are", "so", "but", "or", "as", "about", "how",
+          "what", "_"}
+
+
+HEADING_DRAFT_RE = re.compile(r"^#{2,4}[ \t]+\d+[.)][ \t]+(.*?)[ \t#]*$")
+
+
+def read_batch(path):
+    """[(label, text)]: every .md or .txt file in a folder, or one file split into drafts by lines that start with
+    '===' ('=== Jane Doe, Acme' labels the draft below it) or by numbered headings ('### 1. Jane Doe, Acme', the
+    Apply Loop Batch note). With numbered headings, any other heading ends a draft and text outside the drafts is
+    ignored. Frontmatter and '> ' quote marks are dropped."""
+    if os.path.isdir(path):
+        out = []
+        for f in sorted(os.listdir(path)):
+            if f.lower().endswith((".md", ".txt")):
+                _, body = split_frontmatter(open(os.path.join(path, f), encoding="utf-8").read())
+                body = re.sub(r"(?m)^> ?", "", body).strip()
+                if body:
+                    out.append((os.path.splitext(f)[0], body))
+        return out
+    if not os.path.isfile(path):
+        die(f"--batch needs a folder of drafts or a file with drafts split by '===' lines; {path} is neither.")
+    _, text = split_frontmatter(open(path, encoding="utf-8").read())
+    lines = text.splitlines()
+    headings = any(HEADING_DRAFT_RE.match(line) for line in lines)
+    out, label, buf, active = [], None, [], not headings
+
+    def flush():
+        draft = "\n".join(buf).strip()
+        if active and draft:
+            out.append((label or f"draft {len(out) + 1}", draft))
+
+    for line in lines:
+        m = BATCH_MARK_RE.match(line) or HEADING_DRAFT_RE.match(line)
+        if m:
+            flush()
+            label, buf, active = m.group(1).strip() or None, [], True
+        elif headings and re.match(r"#{1,3}\s", line):
+            flush()
+            label, buf, active = None, [], False
+        elif re.match(r"#{4,6}\s", line):
+            continue  # a sub-heading inside a draft ("#### Email") is a label, not part of the text
+        else:
+            buf.append(re.sub(r"^> ?", "", line))
+    flush()
+    return out
+
+
+def masked_tokens(sentence):
+    """Lowercase words with names masked: a capitalized word that does not start the sentence becomes '_', so
+    'Saw Acme raised' and 'Saw Globex Power raised' compare equal."""
+    out = []
+    for i, w in enumerate(re.findall(r"[\w'’$%]+", sentence)):
+        w = w.replace("’", "'")
+        tok = "_" if i > 0 and w[:1].isupper() and w not in I_FORMS else w.lower()
+        if not (tok == "_" and out and out[-1] == "_"):
+            out.append(tok)
+    return out
+
+
+def draft_parts(text):
+    """(subject, sentences, index of the ask) for one draft, greeting removed. The ask is the last sentence that
+    ends with '?', else the last sentence; anything after it (a sign-off) is left out of the comparison."""
+    subject, body = split_subject(text)
+    body = GREETING_RE.sub("", body, count=1)
+    sents = sentences(body)
+    ask_i = max((i for i, s in enumerate(sents) if s.endswith("?")), default=len(sents) - 1)
+    return subject, sents, ask_i
+
+
+def batch_findings(drafts):
+    """(errors, warnings) across drafts: the same ask, the same first sentence, the same opening words, the same
+    subject, and phrases of PHRASE_WORDS+ words that appear in more than one draft."""
+    errors, warns = [], []
+    parts = [draft_parts(t) for _, t in drafts]
+
+    def who(ids):
+        return ", ".join(f"{i + 1} ({drafts[i][0]})" for i in sorted(ids))
+
+    def groups(keyf):
+        g = {}
+        for i, p in enumerate(parts):
+            k = keyf(p)
+            if k:
+                g.setdefault(k, []).append(i)
+        return [ids for ids in g.values() if len(ids) > 1]
+
+    for ids in groups(lambda p: " ".join(masked_tokens(p[1][p[2]])) if p[1] else ""):
+        s = parts[ids[0]][1][parts[ids[0]][2]]
+        errors.append(f"same ask in drafts {who(ids)}: '{s[:70]}'. Each person gets their own question.")
+    same_first = set()
+    for ids in groups(lambda p: " ".join(masked_tokens(p[1][0])) if p[1] and p[2] > 0 else ""):
+        same_first |= set(ids)
+        errors.append(f"same first sentence in drafts {who(ids)}: '{parts[ids[0]][1][0][:70]}'. Write each opening "
+                      "for that person.")
+    for ids in groups(lambda p: " ".join(masked_tokens(p[1][0])[:OPEN_WORDS])
+                      if p[1] and p[2] > 0 and len(masked_tokens(p[1][0])) >= OPEN_WORDS else ""):
+        if set(ids) <= same_first:
+            continue
+        words = " ".join(masked_tokens(parts[ids[0]][1][0])[:OPEN_WORDS]).replace("_", "<name>")
+        warns.append(f"drafts {who(ids)} open with the same words '{words}'. Vary the opening move: a question, "
+                     "your reason for writing, a plain observation, a shared link.")
+    for ids in groups(lambda p: " ".join(masked_tokens(p[0])) if p[0] else ""):
+        warns.append(f"same subject line in drafts {who(ids)}: '{parts[ids[0]][0]}'. Make each one about their thing.")
+    # shared phrases: PHRASE_WORDS-word runs inside sentences before the ask
+    toks = [[masked_tokens(s) for s in p[1][:p[2]]] for p in parts]
+    seen = {}
+    for i, sents in enumerate(toks):
+        for s in sents:
+            for j in range(len(s) - PHRASE_WORDS + 1):
+                gram = tuple(s[j:j + PHRASE_WORDS])
+                if all(w in FILLER for w in gram):
+                    continue
+                seen.setdefault(gram, set()).add(i)
+    shared = {g: ids for g, ids in seen.items() if len(ids) > 1}
+    found = {}
+    for i, sents in enumerate(toks):
+        for s in sents:
+            j = 0
+            while j <= len(s) - PHRASE_WORDS:
+                ids = shared.get(tuple(s[j:j + PHRASE_WORDS]))
+                if not ids:
+                    j += 1
+                    continue
+                k = j
+                while k + 1 <= len(s) - PHRASE_WORDS and shared.get(tuple(s[k + 1:k + 1 + PHRASE_WORDS])) == ids:
+                    k += 1
+                phrase = " ".join(s[j:k + PHRASE_WORDS])
+                found.setdefault((phrase, frozenset(ids)), None)
+                j = k + 1
+    reported = []
+    for phrase, ids in found:
+        if any(phrase in p and ids <= q for p, q in reported):
+            continue
+        reported.append((phrase, ids))
+    for phrase, ids in reported[:10]:
+        warns.append(f"drafts {who(ids)} share the phrase '{phrase.replace('_', '<name>')}'. A shared line is a "
+                     "template; say it differently for each person.")
+    if len(reported) > 10:
+        warns.append(f"...and {len(reported) - 10} more shared phrases. These drafts share a skeleton: rewrite them.")
+    return errors, warns
+
+
 def cmd_check(args):
+    rows = read_fact_sheet(vault_root(args))
+    if args.batch:
+        if args.file:
+            die("use --file for one draft or --batch for many, not both.")
+        return check_batch(args, rows)
     text = open(args.file, encoding="utf-8").read() if args.file else sys.stdin.read()
     text = text.strip()
-    rows = read_fact_sheet(vault_root(args))
     errors, warns, size = lint_text(text, args.kind, rows, args.allow or [], strict=args.strict)
     unit = LIMITS.get(args.kind, ("words",))[0]
     print(f"{args.kind}: {size} {unit}")
@@ -680,6 +1167,46 @@ def cmd_check(args):
     if not errors and not warns:
         print("ok")
     sys.exit(1 if errors else 0)
+
+
+def check_batch(args, rows):
+    """Every draft through lint_text, then the cross-draft checks. Exit 1 on any ERROR."""
+    drafts = read_batch(args.batch)
+    if not drafts:
+        die(f"no drafts found in {args.batch}. Put one draft per .md or .txt file, or split one file with '===' lines.")
+    unit = LIMITS.get(args.kind, ("words",))[0]
+    print(f"# check --batch: {len(drafts)} drafts, kind {args.kind}, from {args.batch}")
+    if len(drafts) == 1 and not os.path.isdir(args.batch):
+        _, _, size = lint_text(drafts[0][1], args.kind, rows)
+        limit = note_limit() if args.kind == "note" else LIMITS.get(args.kind, ("words", 160))[1]
+        if size > limit:
+            print(f"WARN  found one draft and it is over the {args.kind} limit ({size} {unit}). Split the drafts with "
+                  "'=== Name, Company' lines or '### 1. Name, Company' headings.")
+    n_err = n_warn = 0
+    for i, (label, text) in enumerate(drafts, 1):
+        errors, warns, size = lint_text(text, args.kind, rows, args.allow or [], strict=args.strict)
+        print(f"\n## {i}. {label}\n{args.kind}: {size} {unit}")
+        for e in errors:
+            print(f"ERROR {e}")
+        for w in warns:
+            print(f"WARN  {w}")
+        if not errors and not warns:
+            print("ok")
+        n_err += bool(errors)
+        n_warn += bool(warns)
+    b_err, b_warn = batch_findings(drafts) if len(drafts) > 1 else ([], [])
+    print("\n## Across the batch")
+    for e in b_err:
+        print(f"ERROR {e}")
+    for w in b_warn:
+        print(f"WARN  {w}")
+    if len(drafts) == 1:
+        print("one draft: nothing to compare.")
+    elif not b_err and not b_warn:
+        print("ok: no shared opening, ask, subject or phrase.")
+    print(f"\n{len(drafts)} drafts: {n_err} with errors, {n_warn} with warnings. Batch: {len(b_err)} errors, "
+          f"{len(b_warn)} warnings.")
+    sys.exit(1 if n_err or b_err else 0)
 
 
 # ---------------------------------------------------------------- jobs
@@ -871,14 +1398,17 @@ def ats_cache_path(root):
 def load_ats_cache(root):
     p, cache = ats_cache_path(root), {}
     if os.path.exists(p):
-        for row in csv.reader(open(p, encoding="utf-8"), delimiter="\t"):
-            if len(row) >= 3 and row[0] != "company":
-                cache[norm_company(row[0])] = (row[1], row[2])
+        for row in csv.reader(open(p, encoding="utf-8-sig"), delimiter="\t"):
+            if len(row) >= 3 and norm_header(row[0]) != "company":
+                cache[norm_company(row[0])] = (row[1].strip(), row[2].strip())
     return cache
 
 
 def save_ats_cache(root, company, ats, slug):
     p = ats_cache_path(root)
+    if protected_reason(p):
+        print(f"WARN  not caching the {company} board: {protected_reason(p)}.")
+        return
     os.makedirs(os.path.dirname(p), exist_ok=True)
     new = not os.path.exists(p)
     with open(p, "a", encoding="utf-8", newline="") as f:
@@ -981,9 +1511,11 @@ def cmd_jobs(args):
 def load_ats_rows(root):
     p, rows = ats_cache_path(root), {}
     if os.path.exists(p):
-        for row in csv.reader(open(p, encoding="utf-8"), delimiter="\t"):
-            if len(row) >= 3 and row[0] != "company" and row[1] in ("greenhouse", "lever", "ashby", "bamboohr"):
-                rows[norm_company(row[0])] = (row[0], row[1], row[2])
+        for row in csv.reader(open(p, encoding="utf-8-sig"), delimiter="\t"):
+            row = [x.strip() for x in row]
+            if len(row) >= 3 and norm_header(row[0]) != "company" and row[1].lower() in ("greenhouse", "lever",
+                                                                                         "ashby", "bamboohr"):
+                rows[norm_company(row[0])] = (row[0], row[1].lower(), row[2])
     return list(rows.values())
 
 
@@ -1174,9 +1706,42 @@ def bamboo_form_lines(ff):
 
 # ---------------------------------------------------------------- warm
 
+def norm_header(h):
+    return re.sub(r"[\s-]+", "_", str(h or "").replace("\ufeff", "").strip().lower())
+
+
+def read_table(path, delimiter="\t"):
+    """Rows of a TSV or CSV as dicts keyed by normalized header names ('LinkedIn Degree' -> linkedin_degree).
+    UTF-8 with or without a byte order mark; extra columns are kept, missing cells read as empty."""
+    with open(path, encoding="utf-8-sig", newline="") as fh:
+        reader = csv.reader(fh, delimiter=delimiter)
+        header = next(reader, None)
+        if not header:
+            return []
+        cols = [norm_header(h) for h in header]
+        return [{c: (r[i].strip() if i < len(r) else "") for i, c in enumerate(cols)}
+                for r in reader if any(x.strip() for x in r)]
+
+
+CONNECTION_COLS = {"first_name": "First Name", "last_name": "Last Name", "url": "URL", "email_address": "Email Address",
+                   "company": "Company", "position": "Position", "connected_on": "Connected On"}
+
+
 def read_note(path):
-    text = open(path, encoding="utf-8", errors="replace").read()
+    """(frontmatter dict, body) for reading only: undecodable bytes become U+FFFD. Never write this body back;
+    commands that rewrite a note use read_note_to_rewrite."""
+    text = to_lf(open(path, encoding="utf-8", errors="replace").read())
     fm, body = split_frontmatter(text)
+    return parse_frontmatter(fm) if fm is not None else {}, body
+
+
+def read_note_to_rewrite(path, root):
+    """Like read_note, but strict: a note that is not valid UTF-8 stops the command instead of being written
+    back with replacement characters."""
+    text = read_raw(path)
+    if text is None:
+        die(f"{os.path.relpath(path, root)} is not valid UTF-8. Save it as UTF-8, then run this again.")
+    fm, body = split_frontmatter(to_lf(text))  # written back with match_eol, so CRLF notes stay CRLF
     return parse_frontmatter(fm) if fm is not None else {}, body
 
 
@@ -1194,10 +1759,11 @@ def load_connections(root):
     if not p:
         return []
     lines = open(p, encoding="utf-8-sig", errors="replace").read().splitlines()
-    start = next((i for i, l in enumerate(lines) if l.startswith("First Name")), None)
+    start = next((i for i, l in enumerate(lines) if norm_header(l.split(",")[0]) == "first_name"), None)
     if start is None:
         return []
-    return list(csv.DictReader(lines[start:]))
+    return [{CONNECTION_COLS.get(norm_header(k), k): (v or "").strip() for k, v in row.items() if k is not None}
+            for row in csv.DictReader(lines[start:])]
 
 
 def load_messaged(root):
@@ -1205,7 +1771,7 @@ def load_messaged(root):
     p = os.path.join(vp(root, "data"), "messaged.tsv")
     if not os.path.exists(p):
         return {}
-    return {r["name"].lower(): r for r in csv.DictReader(open(p, encoding="utf-8"), delimiter="\t")}
+    return {r["name"].lower(): r for r in read_table(p) if r.get("name")}
 
 
 def cmd_warm(args):
@@ -1219,7 +1785,7 @@ def cmd_warm(args):
             detail = f"connected {c.get('Connected On','')}"
             m = messaged.get(name.lower())
             if m:
-                detail += f"; you have messaged ({m['messages']} messages, last {m['last']})"
+                detail += f"; you have messaged ({m.get('messages') or '?'} messages, last {m.get('last') or '?'})"
             hits.append(("1st-degree", name, c.get("Position", ""), c.get("URL", ""), detail))
     for pattern in ORG_GLOBS:
         for path in glob.glob(os.path.join(root, pattern), recursive=True):
@@ -1251,7 +1817,7 @@ def cmd_warm(args):
                 if line.startswith("|") and text_mentions(line, company):
                     hits.append(("note-row", os.path.basename(p), "", PATHS[key], line.strip()[:200]))
     for path in sorted(glob.glob(PRENAMED_GLOB)) if PRENAMED_GLOB else []:
-        for row in csv.DictReader(open(path, encoding="utf-8"), delimiter="\t"):
+        for row in read_table(path):
             if company_matches(company, row.get("company", "")):
                 hits.append(("prenamed-cold", row.get("name", ""), row.get("title", ""), row.get("source", ""),
                              f"{os.path.basename(path)}; {row.get('why','')}"))
@@ -1360,7 +1926,7 @@ def upsert_company(root, spec, force_human=False):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     exists = os.path.exists(path)
     if exists:
-        fm, body = read_note(path)
+        fm, body = read_note_to_rewrite(path, root)
     else:
         fm, body = {}, ""
     now = TODAY.isoformat()
@@ -1436,8 +2002,7 @@ def upsert_company(root, spec, force_human=False):
         old_log = get_block(body, "log") or ""
         body = set_block(body, "log", (old_log.rstrip() + "\n" + log_line).strip()) or \
             body.rstrip() + f"\n\n{block('log', log_line)}\n"
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(dump_frontmatter(fm, COMPANY_ORDER) + body)
+    write_text_atomic(path, dump_frontmatter(fm, COMPANY_ORDER) + body, match_eol=True)
     print(f"{'updated' if exists else 'created'} {os.path.relpath(path, root)}")
     return path
 
@@ -1445,20 +2010,32 @@ def upsert_company(root, spec, force_human=False):
 # ---------------------------------------------------------------- people
 
 PERSON_ORDER = ["created", "updated", "tags", "company", "title", "kind", "warm", "via", "source", "linkedin",
-                "verify", "outreach", "last_contact", "next_touch"] + LOOP_KEYS
+                "linkedin_degree", "degree_source", "email", "email_source", "verify", "outreach", "last_contact",
+                "next_touch"] + LOOP_KEYS + ["dormant_on"]
 EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 
 
 def find_person_note(root, name):
+    """The one note for a name: the exact file name first, else the one note named '<name> (something)'.
+    Two or more fits stop the command with the list, so a namesake is never written by mistake."""
     target = safe_filename(name).lower()
+    exact, loose, seen = [], [], set()
     for d in PEOPLE_DIRS:
         for path in glob.glob(os.path.join(root, d, "**", "*.md"), recursive=True):
-            if "/Conversations/" in path:
+            real = os.path.realpath(path)
+            if "/Conversations/" in path or real in seen:
                 continue
+            seen.add(real)
             base = os.path.splitext(os.path.basename(path))[0].lower()
-            if base == target or re.sub(r"\s*\(.*\)$", "", base) == target:
-                return path
-    return None
+            if base == target:
+                exact.append(path)
+            elif re.sub(r"\s*\(.*\)$", "", base) == target:
+                loose.append(path)
+    found = exact or loose
+    if len(found) > 1:
+        die(f"{len(found)} people notes fit '{name}': " + ", ".join(os.path.relpath(f, root) for f in found)
+            + ". Use the exact note name.")
+    return found[0] if found else None
 
 
 def render_person_block(spec, rows, phase):
@@ -1505,19 +2082,22 @@ def cmd_upsert_person(args):
     content = render_person_block(spec, rows, phase)
     existing = find_person_note(root, spec["name"])
     now = TODAY.isoformat()
+    raw = read_raw(existing) if existing else ""
+    if raw is None:
+        die(f"{os.path.relpath(existing, root)} is not valid UTF-8. Save it as UTF-8, then run this again.")
     if existing and not existing.startswith(vp(root, "people")) or \
-            (existing and get_block(open(existing, encoding="utf-8").read(), "career") is None):
+            (existing and get_block(to_lf(raw), "career") is None):
         # a note in another people folder, or one the user wrote by hand: add a block, leave the rest alone
-        text = open(existing, encoding="utf-8").read()
+        text = to_lf(raw)
         new = set_block(text, "career", content)
         if new is None:
             new = text.rstrip() + f"\n\n## Career outreach\n{block('career', content)}\n"
-        open(existing, "w", encoding="utf-8").write(new)
+        write_text_atomic(existing, new, match_eol=True)
         print(f"updated existing note {os.path.relpath(existing, root)} (career block only)")
         return
     path = existing or os.path.join(vp(root, "people"), safe_filename(spec["name"]) + ".md")
     if existing:
-        fm, body = read_note(path)
+        fm, body = read_note_to_rewrite(path, root)
     else:
         fm, body = {}, ""
     fm.setdefault("created", now)
@@ -1538,8 +2118,7 @@ def cmd_upsert_person(args):
                 f"## Notes\n\n\n---\n[[{spec['company']}]] | [[Job Search Hub]]\n")
     else:
         body = set_block(body, "career", content) or body.rstrip() + f"\n\n{block('career', content)}\n"
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(dump_frontmatter(fm, PERSON_ORDER) + body)
+    write_text_atomic(path, dump_frontmatter(fm, PERSON_ORDER) + body, match_eol=True)
     print(f"{'updated' if existing else 'created'} {os.path.relpath(path, root)}")
 
 
@@ -1559,9 +2138,8 @@ def cmd_log_run(args):
         n += 1
     fm = {"created": TODAY.isoformat(), "tags": ["career/research", "type/log"], "mode": args.mode,
           "credits_spent": 0}
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(dump_frontmatter(fm, ["created", "tags", "mode", "credits_spent"]) +
-                f"# {base}\n\n{body.strip()}\n\n---\n[[Job Search Hub]] | [[Pipeline.base|Pipeline]]\n")
+    write_text_atomic(path, dump_frontmatter(fm, ["created", "tags", "mode", "credits_spent"]) +
+                      f"# {base}\n\n{body.strip()}\n\n---\n[[Job Search Hub]] | [[Pipeline.base|Pipeline]]\n")
     print(f"wrote {os.path.relpath(path, root)}")
 
 
@@ -1578,13 +2156,22 @@ def load_companies(root):
 
 
 def load_people(root):
-    out = []
-    for path in sorted(glob.glob(os.path.join(vp(root, "people"), "*.md"))):
-        fm, body = read_note(path)
-        if "career/research" in (fm.get("tags") or []):
-            fm["_name"] = os.path.splitext(os.path.basename(path))[0]
-            fm["_career"] = get_block(body, "career") or ""
-            out.append(fm)
+    """Career contacts: notes tagged career/research in the people folder, plus any note in a people folder
+    (including the [warm.people_dirs] folders) that carries a career block written by upsert-person."""
+    out, seen = [], set()
+    for d in PEOPLE_DIRS:
+        for path in sorted(glob.glob(os.path.join(root, d, "*.md"))):
+            real = os.path.realpath(path)
+            if real in seen:
+                continue
+            seen.add(real)
+            fm, body = read_note(path)
+            career = get_block(body, "career")
+            if "career/research" in (fm.get("tags") or []) or career is not None:
+                fm["_name"] = os.path.splitext(os.path.basename(path))[0]
+                fm["_path"] = path
+                fm["_career"] = career or ""
+                out.append(fm)
     return out
 
 
@@ -1698,11 +2285,11 @@ def cmd_mark(args):
         v = getattr(args, flag, None)
         if v and not as_date(v):
             die(f"--{flag.replace('_', '-')} must be YYYY-MM-DD, got '{v}'.")
-    for flag in ("person", "outreach", "company", "status", "next_action", "proof"):
-        if re.search(r"[\r\n]", getattr(args, flag, None) or ""):
+    for flag in ("person", "outreach", "company", "status", "next_action", "proof", "variant"):
+        if LINE_BREAK_RE.search(getattr(args, flag, None) or ""):
             die(f"--{flag.replace('_', '-')} must be one line.")
     person_only = [f for f in ("outreach", "next_touch", "event", "channel", "accepted", "email", "replied_via",
-                               "proof", "tier") if getattr(args, f, None) not in (None, False)]
+                               "proof", "tier", "variant") if getattr(args, f, None) not in (None, False)]
     if person_only and not args.person:
         die(f"--{person_only[0].replace('_', '-')} records something about a person: add --person \"Name\".")
     if not args.person and not (args.company and args.status):
@@ -1710,9 +2297,13 @@ def cmd_mark(args):
             "or --company \"Name\" with --status.")
     if args.person:
         path = find_person_note(root, args.person) or die(f"no person note named {args.person}.")
-        text = open(path, encoding="utf-8").read()
-        fm_raw, body = split_frontmatter(text)
-        fm = parse_frontmatter(fm_raw) if fm_raw is not None else {}
+        rel = os.path.relpath(path, root)
+        text = read_raw(path)
+        if text is None:
+            die(f"{rel} is not valid UTF-8. Save it as UTF-8, then mark again.")
+        fm_raw, _ = split_frontmatter(text)
+        old = parse_frontmatter(fm_raw) if fm_raw is not None else {}
+        fm = dict(old)
         if args.outreach and args.outreach not in OUTREACH_STATUSES:
             die(f"outreach must be one of {OUTREACH_STATUSES}")
         prev = fm.get("outreach") or "not-contacted"
@@ -1721,13 +2312,18 @@ def cmd_mark(args):
         if args.email == "sent" and not args.outreach and prev in ("not-contacted", "drafted"):
             args.outreach = "sent"  # the email was the first touch
             args.channel = args.channel or "email"
-        if args.outreach == "sent" and prev in ("replied", "meeting", "dormant", "closed"):
-            # a new round of outreach: earlier reply and follow-up dates belong to the old round
-            old = ", ".join(f"{k} {fm[k]}" for k in ("sent_on", "replied_on", "email_on") if fm.get(k))
-            for k in ("sent_on", "accepted_on", "email_drafted", "email_on", "replied_on", "replied_via"):
+        if args.outreach == "sent" and args.channel == "email" and not args.email:
+            args.email = "sent"  # a cold email is the first touch and the email at once: never ask for another
+        new_round = args.outreach == "sent" and prev in ("replied", "meeting", "dormant", "closed")
+        if new_round:
+            # a new round of outreach: the old round's dates and variant move to earlier_rounds
+            old_round = ", ".join(f"{k} {fm[k]}" for k in ("sent_on", "replied_on", "email_on", "dormant_on",
+                                                           "variant") if fm.get(k))
+            for k in ("sent_on", "accepted_on", "email_drafted", "email_on", "replied_on", "replied_via",
+                      "dormant_on", "variant"):
                 fm.pop(k, None)
-            if old:
-                fm["earlier_rounds"] = "; ".join(x for x in (str(fm.get("earlier_rounds") or ""), old) if x)
+            if old_round:
+                fm["earlier_rounds"] = "; ".join(x for x in (str(fm.get("earlier_rounds") or ""), old_round) if x)
         if args.outreach:
             fm["outreach"] = args.outreach
             if args.outreach in ("sent", "replied", "meeting"):
@@ -1743,13 +2339,22 @@ def cmd_mark(args):
             fm["replied_on"] = fm.get("replied_on") or day
         if args.accepted:
             fm["accepted_on"] = day
-        if args.replied_via and fm.get("outreach") in ("sent", "drafted", "not-contacted"):
+        if args.replied_via and fm.get("outreach") in ("sent", "drafted", "not-contacted", "dormant"):
             fm["outreach"] = "replied"
             fm["last_contact"] = day
+        if fm.get("outreach") in ("replied", "meeting") and fm.get("dormant_on"):
+            # a reply after `stale --apply`: the person is back, and the dormant date belongs to the old round
+            dormant = f"dormant_on {fm.pop('dormant_on')}"
+            fm["earlier_rounds"] = "; ".join(x for x in (str(fm.get("earlier_rounds") or ""), dormant) if x)
         if args.proof:
             fm["proof"] = args.proof
         if args.tier is not None:
             fm["tier"] = args.tier
+        if args.variant:
+            if fm.get("variant") and fm["variant"] != args.variant and args.outreach != "sent":
+                print(f"variant {fm['variant']} kept: --variant tags the first-touch send of a round.")
+            else:
+                fm["variant"] = args.variant
         if args.email == "drafted":
             fm["email_drafted"] = day
         elif args.email == "sent":
@@ -1757,17 +2362,22 @@ def cmd_mark(args):
             fm["last_contact"] = day
         if args.next_touch:
             fm["next_touch"] = args.next_touch
-        elif args.event or args.outreach == "sent":
-            fm["next_touch"] = cadence_date(args.event or "note-sent", day)
+        elif args.event:
+            fm["next_touch"] = cadence_date(args.event, day)
         elif args.email == "sent":
             fm["next_touch"] = cadence_date("email-sent", day)
+        elif args.outreach == "sent":
+            fm["next_touch"] = cadence_date("note-sent", day)
         elif args.accepted:
             fm["next_touch"] = cadence_date("note-accepted", day)
         fm["updated"] = TODAY.isoformat()
-        open(path, "w", encoding="utf-8").write(dump_frontmatter(fm, PERSON_ORDER) + body)
-        print(f"marked {os.path.relpath(path, root)}: outreach {fm.get('outreach')}, last_contact "
+        changed = {k: v for k, v in fm.items() if k not in old or old[k] != v}
+        why = update_note(path, changed, [k for k in old if k not in fm], create=True)
+        if why:
+            die(f"left {rel} alone: {why}. Fix that key by hand, then mark again.")
+        print(f"marked {rel}: outreach {fm.get('outreach')}, last_contact "
               f"{fm.get('last_contact','')}, next_touch {fm.get('next_touch','')}")
-        company = args.company or str(fm.get("company", "")).strip("[]")
+        company = args.company or company_name(fm.get("company", ""))
         if args.outreach == "sent" and company and os.path.exists(company_path(root, company)) and not args.status:
             args.status = "contacted"
             args.company = company
@@ -1776,22 +2386,31 @@ def cmd_mark(args):
         path = company_path(root, args.company)
         if not os.path.exists(path):
             die(f"no company note for {args.company}.")
-        fm, body = read_note(path)
+        rel = os.path.relpath(path, root)
+        text = read_raw(path)
+        if text is None:
+            die(f"{rel} is not valid UTF-8. Save it as UTF-8, then mark again.")
+        fm_raw, _ = split_frontmatter(text)
+        fm = parse_frontmatter(fm_raw) if fm_raw is not None else {}
         if args.status not in COMPANY_STATUSES:
             die(f"status must be one of {COMPANY_STATUSES}")
         cur = fm.get("status") or "research"
         if getattr(args, "only_if_earlier", False) and cur not in ("research", "reach-out"):
             return
-        fm["status"] = args.status
+        changed = {"status": args.status, "updated": TODAY.isoformat()}
         if args.next_action is not None:
-            fm["next_action"] = args.next_action
+            changed["next_action"] = args.next_action
         if args.next_date is not None:
-            fm["next_date"] = args.next_date
-        fm["updated"] = TODAY.isoformat()
-        log = (get_block(body, "log") or "").rstrip() + f"\n- {day}: status {cur} -> {args.status}"
-        body = set_block(body, "log", log.strip()) or body
-        open(path, "w", encoding="utf-8").write(dump_frontmatter(fm, COMPANY_ORDER) + body)
-        print(f"marked {os.path.relpath(path, root)}: status {cur} -> {args.status}")
+            changed["next_date"] = args.next_date
+
+        def add_log(body):
+            log = (get_block(body, "log") or "").rstrip() + f"\n- {day}: status {cur} -> {args.status}"
+            return set_block(body, "log", log.strip()) or body
+
+        why = update_note(path, changed, create=True, body_fn=add_log)
+        if why:
+            die(f"left {rel} alone: {why}. Fix that key by hand, then mark again.")
+        print(f"marked {rel}: status {cur} -> {args.status}")
 
 
 # ---------------------------------------------------------------- applications, due, tracker import
@@ -1853,7 +2472,7 @@ def cmd_applied(args):
     if not path:
         path = upsert_company(root, {"name": args.company, "seeded": True,
                                      "log": "created by cc.py applied (stub, not researched yet)"})
-    fm, body = read_note(path)
+    fm, body = read_note_to_rewrite(path, root)
     rel = os.path.relpath(path, root)
     apps = parse_apps(get_block(body, "applications"))
     follow = cadence_date("application", day)
@@ -1896,8 +2515,7 @@ def cmd_applied(args):
     if lines:
         body = set_block(body, "log", (log + "\n" + "\n".join(lines)).strip()) or \
             body.rstrip() + f"\n\n{block('log', chr(10).join(lines))}\n"
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(dump_frontmatter(fm, COMPANY_ORDER) + body)
+    write_text_atomic(path, dump_frontmatter(fm, COMPANY_ORDER) + body, match_eol=True)
     moved = f"status {cur} -> {fm.get('status')}" if fm.get("status") != cur else f"status stays {cur}"
     print(f"applied {rel}: {role}, {len(new_rows)} new location(s){', filled blanks' if filled else ''}; "
           f"{moved}; follow up on {follow}")
@@ -1912,16 +2530,17 @@ def collect_due(comps, people, days):
             continue
         nd = as_date(c.get("next_date"))
         if nd:
-            items.append({"date": nd, "kind": "company", "name": c["_name"],
+            items.append({"date": nd, "kind": "company", "name": c["_name"], "company": c["_name"],
                           "what": c.get("next_action") or "next action"})
-        for a in c.get("_apps", []):
+        for a in ([] if c.get("status") in ("interviewing", "offer") else c.get("_apps", [])):
+            # once a loop is live, "follow up on the application" and "find a human" are noise
             fu, applied = as_date(a.get("follow_up_on")), as_date(a.get("applied"))
             if fu and fu != nd:
-                items.append({"date": fu, "kind": "application", "name": c["_name"],
+                items.append({"date": fu, "kind": "application", "name": c["_name"], "company": c["_name"],
                               "what": f"{a['role']} (applied {a['applied']}): {CADENCE['application'][1]}"})
             if applied and not a.get("referral") and not c.get("_people"):
                 items.append({"date": applied + dt.timedelta(days=CADENCE["applied-no-human"][0]),
-                              "kind": "application", "name": c["_name"],
+                              "kind": "application", "name": c["_name"], "company": c["_name"],
                               "what": f"{a['role']}: {CADENCE['applied-no-human'][1]}"})
     for p in people:
         o = p.get("outreach") or "not-contacted"
@@ -1931,12 +2550,16 @@ def collect_due(comps, people, days):
         if not nt and o == "sent" and as_date(p.get("last_contact")):
             nt = as_date(cadence_date("note-sent", as_date(p.get("last_contact"))))
         if nt:
-            items.append({"date": nt, "kind": "person", "name": p["_name"],
+            items.append({"date": nt, "kind": "person", "name": p["_name"], "company": person_company(p),
                           "what": f"follow up (outreach {o}, last contact {p.get('last_contact') or '-'})"})
+    by_key = companies_by_key(comps)
     for r in loop_rows(comps, people):
-        if r["flag"] in ("EMAIL DUE", "NOTE FIRST") and r["due"]:  # APPLIED COLD is already an application item
-            items.append({"date": r["due"], "kind": "loop", "name": r["person"],
-                          "what": f"{r['flag']}: {r['step']}"})
+        if r["flag"] not in ("EMAIL DUE", "NOTE FIRST") or not r["due"]:  # APPLIED COLD is an application item
+            continue
+        if (company_for(r["company"], by_key) or {}).get("status") in ("interviewing", "offer"):
+            continue  # the loop is live: no cold follow-up email or first note now
+        items.append({"date": r["due"], "kind": "loop", "name": r["person"], "company": r["company"],
+                      "what": f"{r['flag']}: {r['step']}"})
     items = [i for i in items if i["date"] <= cutoff]
     items.sort(key=lambda i: (i["date"], i["kind"], i["name"]))
     return items
@@ -1948,24 +2571,393 @@ def format_due(i):
     return f"- {i['date'].isoformat()} ({when}) | {i['kind']} | {i['name']} | {i['what']}"
 
 
+STALE_DAYS = 7
+LIVE_STATUSES = ("talking", "interviewing", "offer")
+DORMANT_HOLD = ("applied",) + LIVE_STATUSES  # people at these companies are never folded away or marked dormant
+
+
+def companies_by_key(comps):
+    """norm_company key -> the company notes with that key (two when names collide: Nova Systems, Nova Labs)."""
+    groups = {}
+    for c in comps:
+        k = norm_company(c["_name"])
+        if k:
+            groups.setdefault(k, []).append(c)
+    return groups
+
+
+def company_for(name, by_key):
+    """The company note for a name or link ('Acme', '[[Companies/Acme Inc]]'), or None. Never matches on an
+    empty name. When two notes share a key, only the exact note name matches."""
+    k = norm_company(name)
+    group = by_key.get(k) if k else None
+    if not group:
+        return None
+    if len(group) == 1:
+        return group[0]
+    want = unicodedata.normalize("NFC", company_name(name)).casefold()
+    return next((c for c in group if unicodedata.normalize("NFC", c["_name"]).casefold() == want), None)
+
+
+def is_live(c):
+    return bool(c) and (c.get("status") in LIVE_STATUSES or c.get("focus") is True)
+
+
+def is_held(c):
+    return bool(c) and (c.get("status") in DORMANT_HOLD or c.get("focus") is True)
+
+
+def keeps_warm(p):
+    """Replied (outreach replied or meeting, or a replied_on date) and not closed or dormant by choice."""
+    return is_replied(p) and (p.get("outreach") or "") not in ("closed", "dormant")
+
+
+def fold_due(items, comps, people):
+    """Split due items into (keep, stale). Only plain items fold, and only when more than STALE_DAYS overdue: a
+    person with outreach sent who has not replied and whose company is not held (so `stale` can reach them),
+    or a company note's own next_date at a company that is not held. Loop items (EMAIL DUE, NOTE FIRST) and
+    application follow-ups never fold."""
+    by_key = companies_by_key(comps)
+    by_person = {p["_name"]: p for p in people}
+    keep, stale = [], []
+    for i in items:
+        fold = False
+        if (TODAY - i["date"]).days > STALE_DAYS:
+            c = company_for(i.get("company"), by_key)
+            if i["kind"] == "person":
+                p = by_person.get(i["name"]) or {}
+                fold = p.get("outreach") == "sent" and not is_replied(p) and not is_held(c)
+            elif i["kind"] == "company":
+                fold = not is_held(c)
+        (stale if fold else keep).append(i)
+    return keep, stale
+
+
+def rank_due(items, comps, people):
+    """Order for 'do next': live loops, then replies, then applications, then everything else; oldest first."""
+    by_key = companies_by_key(comps)
+    by_person = {p["_name"]: p for p in people}
+
+    def tier(i):
+        if is_live(company_for(i.get("company"), by_key)):
+            return 0
+        if i["kind"] in ("person", "loop") and keeps_warm(by_person.get(i["name"]) or {}):
+            return 1
+        if i["kind"] == "application":
+            return 2
+        return 3
+    return sorted(items, key=lambda i: (tier(i), i["date"], i["name"]))
+
+
+def print_stale_line(stale):
+    if stale:
+        print(f"- stale: {len(stale)} items more than {STALE_DAYS} days overdue (not a live loop or a reply). "
+              "`cc.py due --all` lists them; `cc.py stale` marks people dormant.")
+
+
 def cmd_due(args):
+    if args.days < 0:
+        die("--days must be 0 or more.")
     root = vault_root(args)
-    items = collect_due(load_companies(root), load_people(root), args.days)
+    comps, people = load_companies(root), load_people(root)
+    items = collect_due(comps, people, args.days)
     if args.json:
         print(json.dumps([dict(i, date=i["date"].isoformat()) for i in items], indent=2))
         return
+    keep, stale = (items, []) if args.all else fold_due(items, comps, people)
     cutoff = TODAY + dt.timedelta(days=args.days)
     print(f"# Due by {cutoff.isoformat()} ({'today or overdue' if args.days == 0 else f'next {args.days} days'}):"
-          f" {len(items)} items")
-    for i in items:
+          f" {len(keep)} items")
+    for i in keep:
         print(format_due(i))
+    print_stale_line(stale)
+
+
+def cmd_brief(args):
+    """One screen to start a session: live loops, replies, ranked next steps, pipeline line."""
+    if args.limit < 1:
+        die("--limit must be 1 or more.")
+    if args.days < 0:
+        die("--days must be 0 or more.")
+    root = vault_root(args)
+    comps, people = load_companies(root), load_people(root)
+    phase, _ = search_phase()
+    active = [c for c in comps if c.get("status") not in ("closed", "parked")]
+    home = [c for c in active if c.get("home_region") is True]
+    print(f"# Brief, {TODAY.isoformat()} (phase: {phase})\n")
+    print("## Live loops")
+    loops = [c for c in comps if is_live(c)]
+    loops.sort(key=lambda c: (as_date(c.get("next_date")) or dt.date.max, c["_name"]))
+    for c in loops:
+        nd = as_date(c.get("next_date"))
+        tag = c.get("status") or "research"
+        tag += ", focus" if c.get("focus") is True else ""
+        print(f"- {c['_name']} ({tag}): {c.get('next_action') or 'no next action set'}"
+              + (f" | {nd.isoformat()}" if nd else ""))
+    if not loops:
+        print("- none")
+    print("\n## Replied: keep warm")
+    rep_people = [p for p in people if keeps_warm(p)]
+    rep_people.sort(key=lambda p: (as_date(p.get("next_touch")) or dt.date.max, p["_name"]))
+    for p in rep_people[:args.limit]:
+        nt = as_date(p.get("next_touch"))
+        print(f"- {p['_name']} ({person_company(p) or '?'}), {p.get('outreach')}, last contact "
+              f"{p.get('last_contact') or '-'}" + (f", next touch {nt.isoformat()}" if nt else ""))
+    if len(rep_people) > args.limit:
+        print(f"- ...and {len(rep_people) - args.limit} more")
+    if not rep_people:
+        print("- none")
+    print(f"\n## Do next (due within {args.days} days, ranked)")
+    keep, stale = fold_due(collect_due(comps, people, args.days), comps, people)
+    ranked = rank_due(keep, comps, people)
+    for i in ranked[:args.limit]:
+        print(format_due(i))
+    if len(ranked) > args.limit:
+        print(f"- ...and {len(ranked) - args.limit} more (`cc.py due`)")
+    if not ranked:
+        print("- nothing due")
+    print_stale_line(stale)
+    by = {}
+    for c in comps:
+        by[c.get("status") or "research"] = by.get(c.get("status") or "research", 0) + 1
+    line = ", ".join(f"{s} {by[s]}" for s in COMPANY_STATUSES if s in by) or "no company notes yet"
+    if HOME_NAME != "home region" and HOME_SHARE > 0:
+        line += f" | {HOME_NAME} {(100 * len(home) // len(active)) if active else 0}% of active"
+    print("\n## Pipeline\n" + line)
+
+
+DORMANT_DAYS = 21
+
+
+def last_touch(p):
+    ds = [as_date(p.get(k)) for k in ("last_contact", "sent_on", "email_on", "accepted_on", "replied_on")]
+    ds = [d for d in ds if d]
+    return max(ds) if ds else None
+
+
+def stale_people(comps, people, days=DORMANT_DAYS):
+    """People with outreach sent, no reply and no touch in `days` days. Held back: anyone who replied (a
+    replied_on date counts), anyone at a company that is applied, talking, interviewing or has an offer, a
+    `focus: true` company, anyone with no dated touch, and anyone whose next_touch is today or later (a date
+    they gave you counts: respect their timeline)."""
+    by_key = companies_by_key(comps)
+    cut = TODAY - dt.timedelta(days=days)
+    out = []
+    for p in people:
+        if p.get("outreach") != "sent" or is_replied(p):
+            continue
+        lt = last_touch(p)
+        if not lt or lt > cut:
+            continue
+        if is_held(company_for(person_company(p), by_key)):
+            continue
+        nt = as_date(p.get("next_touch"))
+        if nt and nt >= TODAY:
+            continue
+        out.append((p, lt))
+    return sorted(out, key=lambda x: (x[1], x[0]["_name"]))
+
+
+def apply_updates(root, items, label):
+    """Write each (note, changes) with update_note. Prints what was written and what was skipped, and exits 1
+    when anything was skipped. A write error midway names the notes already written, then stops."""
+    written, skipped = [], []
+    for p, changes in items:
+        rel = os.path.relpath(p["_path"], root)
+        try:
+            why = update_note(p["_path"], changes)
+        except OSError as e:
+            print(f"# {label}: already written: {', '.join(written) or 'none'}")
+            die(f"could not write {rel}: {e}. The notes listed above were written; the rest were not.", code=1)
+        if why:
+            print(f"WARN  skipped {rel}: {why}.")
+            skipped.append(rel)
+        else:
+            written.append(rel)
+    print(f"# {label}: wrote {len(written)}, skipped {len(skipped)}")
+    if skipped:
+        sys.exit(1)
+
+
+def cmd_stale(args):
+    """List (default) or, with --apply, mark dormant everyone stale_people() returns. Edits only the outreach,
+    dormant_on, updated (and a missing sent_on) lines of each note."""
+    if args.days < 1:
+        die("--days must be 1 or more.")
+    root = vault_root(args)
+    comps, people = load_companies(root), load_people(root)
+    rows = stale_people(comps, people, args.days)
+    verb = "to mark dormant" if args.apply else "would mark dormant (dry run; --apply to write)"
+    print(f"# {len(rows)} people {verb}: outreach sent, no reply, no touch in {args.days}+ days")
+    for p, lt in rows:
+        print(f"- {p['_name']} | {person_company(p) or '-'} | last touch {lt.isoformat()}")
+    if not args.apply:
+        return
+    items = []
+    for p, _ in rows:
+        changes = {"outreach": "dormant", "dormant_on": TODAY.isoformat(), "updated": TODAY.isoformat()}
+        if not p.get("sent_on") and as_date(p.get("last_contact")):
+            changes["sent_on"] = str(p["last_contact"])[:10]  # keeps the person dated in metrics
+        items.append((p, changes))
+    apply_updates(root, items, "stale")
+
+
+DEGREE_RANK = {"": 0, "pending": 1, "1st": 2}
+
+
+def li_slug(url):
+    m = re.search(r"linkedin\.com/in/([^/?#\s]+)", str(url or ""))
+    return m.group(1).lower().rstrip("/") if m else ""
+
+
+REACH_HEADER = "name\temail\tlinkedin_degree\tsource\n"
+
+
+def reach_key(name):
+    """Comparable form of a name in any script: NFKC, casefolded, punctuation dropped. Parentheticals stay, so
+    'Jane Doe (Acme)' and 'Jane Doe (Globex)' never compare equal. May be empty: never match on that."""
+    return " ".join(re.findall(r"[^\W_]+", fold_accents(name)))
+
+
+def same_name(a, b):
+    return unicodedata.normalize("NFC", str(a).strip()) == unicodedata.normalize("NFC", str(b).strip())
+
+
+def reach_rows(root):
+    """Rows of Data/reach.tsv (kept by hand: name, email, linkedin_degree, source), each with its line number.
+    Refuses a guessed or malformed address, a multi-line value and an em dash, naming the line."""
+    sheet = os.path.join(vp(root, "data"), "reach.tsv")
+    if not os.path.exists(sheet):
+        return []
+    rows = []
+    with open(sheet, encoding="utf-8-sig", newline="") as fh:
+        reader = csv.reader(fh, delimiter="\t")
+        header = next(reader, None)
+        if not header:
+            return []
+        cols = [norm_header(h) for h in header]
+        if "name" not in cols:
+            die(f"reach.tsv has no name column (header: {', '.join(h.strip() for h in header)}). The first line "
+                "must be: name, email, linkedin_degree, source, separated by tabs.")
+        for rec in reader:
+            n = reader.line_num
+            row = {c: (rec[i] if i < len(rec) else "") for i, c in enumerate(cols)}
+            name, email = row.get("name", "").strip(), row.get("email", "").strip()
+            degree, source = row.get("linkedin_degree", "").strip(), row.get("source", "").strip()
+            if not name:
+                continue
+            for field, value in (("name", name), ("email", email), ("source", source)):
+                if LINE_BREAK_RE.search(value):
+                    die(f"reach.tsv line {n}: the {field} for {name.splitlines()[0]} must be one line.")
+                if EM_DASH_RE.search(value):
+                    die(f"reach.tsv line {n}: the {field} for {name} has an em dash. Use a comma or a period.")
+            if email and not EMAIL_RE.fullmatch(email):
+                die(f"reach.tsv line {n}: '{email}' for {name} is not an email address.")
+            if email and not source:
+                die(f"reach.tsv line {n}: {name}'s email has no source. Say where it was published or who gave "
+                    "it to you; never a guessed address.")
+            if degree not in DEGREE_RANK:
+                die(f"reach.tsv line {n}: linkedin_degree must be 1st, pending or empty, got '{degree}'.")
+            rows.append({"name": name, "key": reach_key(name), "email": email, "degree": degree,
+                         "source": source, "line": n})
+    return rows
+
+
+def cmd_reach(args):
+    """Fill email, email_source, linkedin_degree, degree_source on People notes. Dry run unless --apply.
+    A row matches the note with exactly its name first, else the one note with the same normalized name; an
+    empty normalized name never matches. Anything ambiguous (a row that fits two notes, two rows that fit one
+    note, two connections that fit one note) is reported and left alone. Never replaces an email already on a
+    note; a degree only moves up (pending -> 1st). Writes only those lines."""
+    root = vault_root(args)
+    rows, people, conns = reach_rows(root), load_people(root), load_connections(root)
+    notes = []
+    for p in people:
+        notes.append((p, reach_key(p["_name"])))
+    ambiguous, unmatched, rows_for = [], [], {}
+    for r in rows:
+        exact = [p for p, _ in notes if same_name(p["_name"], r["name"])]
+        cands = exact or [p for p, k in notes if r["key"] and k == r["key"]]
+        if len(cands) > 1:
+            ambiguous.append(f"reach.tsv line {r['line']} ({r['name']}) fits {len(cands)} People notes: "
+                             + ", ".join(p["_name"] for p in cands))
+        elif cands:
+            rows_for.setdefault(cands[0]["_path"], []).append(r)
+        else:
+            unmatched.append(r["name"] if r["key"] else f"{r['name']} (line {r['line']}: no letters to match on)")
+    slugs = {li_slug(c.get("URL")) for c in conns if li_slug(c.get("URL"))}
+    conn_keys = [(i, reach_key(f"{c.get('First Name', '')} {c.get('Last Name', '')}"), c) for i, c in enumerate(conns)]
+    conn_hits, notes_for_conn = {}, {}
+    for p, k in notes:
+        if li_slug(p.get("linkedin")) in slugs:
+            conn_hits[p["_path"]] = ("Connections.csv (profile URL match)", None)
+            continue
+        hits = [(i, c) for i, ck, c in conn_keys if k and ck == k and person_company(p)
+                and company_matches(person_company(p), c.get("Company", ""))]
+        if len(hits) > 1:
+            ambiguous.append(f"{p['_name']}: {len(hits)} connections with this name at {person_company(p)}; "
+                             "degree left alone")
+            conn_hits[p["_path"]] = None
+        elif hits:
+            i, c = hits[0]
+            conn_hits[p["_path"]] = (f"Connections.csv (name and company {c.get('Company', '')})", i)
+            notes_for_conn.setdefault(i, []).append(p)
+    for i, ps in notes_for_conn.items():
+        if len(ps) > 1:
+            ambiguous.append(f"one connection fits {len(ps)} People notes: " + ", ".join(p["_name"] for p in ps)
+                             + "; degree left alone")
+            for p in ps:
+                conn_hits[p["_path"]] = None
+    changes, conflicts = [], []
+    for p, _ in notes:
+        rs = rows_for.get(p["_path"], [])
+        emails = {}
+        for r in rs:
+            if r["email"]:
+                emails.setdefault(r["email"].lower(), r)
+        if len(emails) > 1:
+            ambiguous.append(f"{p['_name']}: reach.tsv lines {', '.join(str(r['line']) for r in rs)} give "
+                             f"different emails ({', '.join(r['email'] for r in emails.values())}); left alone")
+            continue
+        f = {}
+        if emails:  # rows for one person merge: the email from the row that has one, the highest degree
+            r = next(iter(emails.values()))
+            f["email"], f["email_source"] = r["email"], f"reach.tsv: {r['source']}"
+        best = max((r for r in rs if r["degree"]), key=lambda r: DEGREE_RANK[r["degree"]], default=None)
+        if best:
+            f["linkedin_degree"] = best["degree"]
+            f["degree_source"] = f"reach.tsv: {best['source'] or 'no source given'}"
+        hit = conn_hits.get(p["_path"])
+        if hit and DEGREE_RANK.get(f.get("linkedin_degree", ""), 0) < 2:
+            f["linkedin_degree"], f["degree_source"] = "1st", hit[0]
+        new = {}
+        if f.get("email"):
+            cur = str(p.get("email") or "").strip()
+            if not cur:
+                new["email"], new["email_source"] = f["email"], f["email_source"]
+            elif cur.lower() != f["email"].lower():
+                conflicts.append(f"{p['_name']}: note has {cur}, reach.tsv has {f['email']} ({f['email_source']})")
+        if DEGREE_RANK.get(f.get("linkedin_degree", ""), 0) > DEGREE_RANK.get(str(p.get("linkedin_degree") or ""), 0):
+            new["linkedin_degree"], new["degree_source"] = f["linkedin_degree"], f["degree_source"]
+        if new:
+            changes.append((p, new))
+    verb = "to update" if args.apply else "would update (dry run; --apply to write)"
+    print(f"# reach: {len(changes)} People notes {verb}")
+    for p, new in changes:
+        print(f"- {p['_name']}: " + ", ".join(f"{k} {v}" for k, v in new.items() if not k.endswith("source")))
+    for a in ambiguous:
+        print(f"! ambiguous, nothing written: {a}")
+    for c in conflicts:
+        print(f"! conflict, left alone: {c}")
+    if unmatched:
+        print(f"# no People note for {len(unmatched)} names in reach.tsv: " + ", ".join(unmatched))
+    if not args.apply:
+        return
+    apply_updates(root, [(p, dict(new, updated=TODAY.isoformat())) for p, new in changes], "reach")
 
 
 # ---------------------------------------------------------------- the apply loop: touch, apply, email, measure
 
-# Opener style: a first-person take ("what I find interesting about X is ...") or a fact hook.
-TAKE_RE = re.compile(r"what I find interesting|\bto me,|what I like|what draws me|what pulls me|"
-                     r"I keep coming back|the smart part", re.I)
 LIVE_OUTREACH = ("sent", "replied", "meeting", "dormant", "closed")
 
 
@@ -2012,23 +3004,38 @@ def infer_proof(text):
 
 
 def infer_style(text):
-    return "my-take" if TAKE_RE.search(text) else "fact-hook"
+    """The opening move of a sent draft, guessed from its first sentence: question, reason, shared-link,
+    observation, or old-frame (a retired template frame). Tag sends with --variant for an exact comparison."""
+    _, sents, ask_i = draft_parts(text)
+    if not sents or ask_i == 0:
+        return "ask-only"
+    first = sents[0].lower().replace("’", "'")
+    if any(has(first, p) for p in OLD_FRAMES + burned_phrases()):
+        return "old-frame"
+    if first.endswith("?"):
+        return "question"
+    if re.search(r"\b(?:i'm|i am) writing\b|\breaching out\b|\bthe reason i\b", first):
+        return "reason"
+    if re.search(r"\bwe both\b|\bfellow\b|\bwe met\b|\bwe (?:also )?(?:went|worked|studied)\b|"
+                 r"\bsame (?:school|club|team|class)\b", first):
+        return "shared-link"
+    return "observation"
 
 
 def person_company(p):
-    return str(p.get("company") or "").strip().strip("[]").split("|")[0]
+    return company_name(p.get("company"))
 
 
 def loop_rows(comps, people):
     """One row per contacted person (plus drafted people at companies with an application), and one per
     application with no contacted person. Each row carries the next step and the date it is due."""
-    by_co = {norm_company(c["_name"]): c for c in comps}
+    by_key = companies_by_key(comps)
     live_states = LIVE_OUTREACH
     live_cos = {norm_company(person_company(p)) for p in people if (p.get("outreach") or "") in live_states}
     rows, contacted_cos = [], set()
     for p in people:
         o = p.get("outreach") or "not-contacted"
-        c = by_co.get(norm_company(person_company(p)))
+        c = company_for(person_company(p), by_key)
         apps = [a for a in (c or {}).get("_apps", []) if as_date(a.get("applied"))]
         app = max(apps, key=lambda a: a["applied"]) if apps else None
         live = o in live_states
@@ -2060,8 +3067,11 @@ def loop_rows(comps, people):
         elif sent:
             due = sent + dt.timedelta(days=CADENCE["applied-email"][0])
             step = "no application: apply if a role fits, else the day-3 email"
+        if c and c.get("status") in ("interviewing", "offer") and live and not replied \
+                and o not in ("dormant", "closed"):
+            step, due, flag = f"{c['status']}: the loop is live, no cold follow-up", None, ""
         if c:
-            contacted_cos.add(norm_company(c["_name"]))
+            contacted_cos.add(c["_name"])
         rows.append({"person": p["_name"], "company": person_company(p), "channel": p.get("channel") or "",
                      "sent": sent, "accepted": as_date(p.get("accepted_on")),
                      "applied": f"{app['role']} {app['applied']} ({app.get('resume') or '-'})" if app else "",
@@ -2069,7 +3079,7 @@ def loop_rows(comps, people):
                      "replied": as_date(p.get("replied_on")) or (o if replied else ""),
                      "step": step, "due": due, "flag": flag})
     for c in comps:
-        if norm_company(c["_name"]) in contacted_cos or c.get("status") in ("closed", "parked"):
+        if c["_name"] in contacted_cos or c.get("status") in ("closed", "parked"):
             continue
         seen_roles = set()
         for a in c.get("_apps", []):
@@ -2143,6 +3153,7 @@ def cmd_metrics(args):
                      "email": bool(as_date(p.get("email_on"))), "proof": p.get("proof") or infer_proof(text),
                      "style": infer_style(text), "kind": p.get("kind") or "unknown",
                      "warm": p.get("warm") or "unknown", "tier": str(p.get("tier") or "unset"),
+                     "variant": str(p.get("variant") or "unset"),
                      "week": (d - dt.timedelta(days=d.weekday())).isoformat() if d else "undated"})
     n = len(sent)
     # one application per company and role, however many locations it was filed under
@@ -2168,7 +3179,7 @@ def cmd_metrics(args):
               + ("left out of this window." if since else "counted, shown as week 'undated'."))
     days = sorted((s["replied_on"] - s["sent"]).days for s in sent if s["replied_on"] and s["sent"])
     if days:
-        print(f"Median days to reply: {days[len(days) // 2]} (n={len(days)}).")
+        print(f"Median days to reply: {statistics.median(days):g} (n={len(days)}).")
     notes = [s for s in sent if s["channel"] == "note"]
     print(f"Connection notes accepted: {rate(sum(s['accepted'] for s in notes), len(notes))} "
           f"(only counts accepts recorded with mark --accepted).")
@@ -2177,7 +3188,9 @@ def cmd_metrics(args):
           f"{rate(sum(1 for s in emails if s['via'] == 'email'), len(emails))}.")
     for key, label in (("week", "week sent (newer weeks have had less time to reply)"),
                        ("channel", "first-touch channel"), ("kind", "person kind"), ("warm", "warm path"),
-                       ("tier", "tier"), ("proof", "proof point"), ("style", "opener style")):
+                       ("tier", "tier"), ("proof", "proof point"),
+                       ("style", "opening move (guessed from the sent draft)"),
+                       ("variant", "variant (change one thing at a time)")):
         groups = {}
         for s in sent:
             groups.setdefault(s[key], []).append(s)
@@ -2332,7 +3345,12 @@ def cmd_doctor(args):
     for prot in CFG["paths"].get("protected") or []:
         out(f"ok  protected (never edited): {prot}")
     if os.path.isdir(vp(root, "companies")):
-        out(f"ok  companies in vault: {len(load_companies(root))}; career contacts: {len(load_people(root))}")
+        comps = load_companies(root)
+        out(f"ok  companies in vault: {len(comps)}; career contacts: {len(load_people(root))}")
+        for group in companies_by_key(comps).values():
+            if len(group) > 1:
+                out("todo company notes share a matching name: " + ", ".join(c["_name"] for c in group)
+                    + ". People notes must link them by the exact note name.")
     phase, advice = search_phase()
     out(f"phase: {phase}. {advice}")
     if args.net:
@@ -2371,7 +3389,17 @@ def cmd_init(args):
 def cmd_setup(args):
     """Create the vault (if missing), its folder layout, the templates and the seed job boards. Never overwrites."""
     root = vault_root(args, create=True)
-    made = []
+    made, kept_out = [], []
+
+    def write_new(dest, text):
+        why = protected_reason(dest)
+        if why:
+            kept_out.append(f"{os.path.relpath(dest, root)} ({why})")
+            return
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        write_text_atomic(dest, text)
+        made.append(os.path.relpath(dest, root))
+
     for key in ("companies", "runs", "data", "people", "resume_dir"):
         p = vp(root, key)
         if not os.path.isdir(p):
@@ -2385,15 +3413,16 @@ def cmd_setup(args):
         dest = vp(root, key) if key else os.path.join(root, CFG["paths"]["job_search"], "Templates", fname)
         if os.path.exists(dest):
             continue
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        text = open(os.path.join(tdir, fname), encoding="utf-8").read().replace("{{date}}", TODAY.isoformat())
-        open(dest, "w", encoding="utf-8").write(text)
-        made.append(os.path.relpath(dest, root))
+        write_new(dest, open(os.path.join(tdir, fname), encoding="utf-8").read().replace("{{date}}", TODAY.isoformat()))
     seed = os.path.join(SKILL_DIR, "data", "ats.tsv")
     dest = ats_cache_path(root)
     if os.path.exists(seed) and not os.path.exists(dest):
-        open(dest, "w", encoding="utf-8").write(open(seed, encoding="utf-8").read())
-        made.append(os.path.relpath(dest, root))
+        write_new(dest, open(seed, encoding="utf-8").read())
+    reach = os.path.join(vp(root, "data"), "reach.tsv")
+    if not os.path.exists(reach):
+        write_new(reach, REACH_HEADER)  # verified addresses go here (cc.py reach)
+    for k in kept_out:
+        print(f"WARN  not created, protected: {k}")
     if made:
         print("created:\n" + "\n".join(f"- {m}" for m in made))
     else:
@@ -2419,6 +3448,9 @@ def main():
     s.add_argument("--allow", action="append", help="a sourced company number, e.g. '$140M'")
     s.add_argument("--strict", action="store_true",
                    help="any number not on a usable Fact Sheet row is an ERROR (resume bullets, form answers, essays)")
+    s.add_argument("--batch", metavar="PATH",
+                   help="a folder of drafts (one per .md or .txt file) or one file split by lines starting '===': "
+                        "checks each draft, then flags a shared opening, ask, subject or phrase across them")
     s.set_defaults(fn=cmd_check)
     s = sub.add_parser("jobs"); s.add_argument("--company", required=True); s.add_argument("--careers-url")
     s.add_argument("--ats", help="greenhouse:<slug> | lever:<slug> | ashby:<slug>")
@@ -2459,6 +3491,7 @@ def main():
     s.add_argument("--replied-via", choices=REPLY_VIA, help="where the reply came (also sets outreach replied)")
     s.add_argument("--proof", help="proof-point tag used (a [[proofs]] tag in the config; else inferred)")
     s.add_argument("--tier", type=int, choices=[1, 2, 3], help="send-list tier")
+    s.add_argument("--variant", help="which message variant went out (a short tag you pick); metrics groups by it")
     s.set_defaults(fn=cmd_mark)
     s = sub.add_parser("applied", help="record an application the user submitted (only when they say so)")
     s.add_argument("--company", required=True); s.add_argument("--role", required=True)
@@ -2468,7 +3501,18 @@ def main():
     s.set_defaults(fn=cmd_applied)
     s = sub.add_parser("due", help="everything due within N days, one list sorted by date")
     s.add_argument("--days", type=int, default=0, help="0 = today or overdue (default)")
+    s.add_argument("--all", action="store_true", help="also list items folded into the stale line")
     s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_due)
+    s = sub.add_parser("brief", help="one screen to start a session: live loops, replies, ranked next steps")
+    s.add_argument("--days", type=int, default=3, help="look-ahead for 'do next' (default 3)")
+    s.add_argument("--limit", type=int, default=10, help="rows per section (default 10)")
+    s.set_defaults(fn=cmd_brief)
+    s = sub.add_parser("stale", help="people with no reply and no touch in N days: list, or --apply to mark dormant")
+    s.add_argument("--days", type=int, default=DORMANT_DAYS); s.add_argument("--apply", action="store_true")
+    s.set_defaults(fn=cmd_stale)
+    s = sub.add_parser("reach", help="fill email and linkedin_degree on People notes from Data/reach.tsv and "
+                                     "Connections.csv (dry run unless --apply)")
+    s.add_argument("--apply", action="store_true"); s.set_defaults(fn=cmd_reach)
     s = sub.add_parser("loop", help="the Apply Loop: per person, note, application, email, reply, next step")
     s.add_argument("--due", action="store_true", help="only rows due within --days")
     s.add_argument("--days", type=int, default=0); s.add_argument("--applied-only", action="store_true")
@@ -2487,7 +3531,10 @@ def main():
             args.families = ",".join(CFG["search"].get("families") or ["ops", "bd", "fin", "pm", "gtm"])
         if args.max_years is None:
             args.max_years = int(CFG["search"].get("max_years", 2))
-    args.fn(args)
+    try:
+        args.fn(args)
+    except NoteRefused as e:
+        die(f"left {e.path} alone: {e.reason}. Nothing was written to it.")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,136 @@ apply, and measures what gets replies.
 
 **You click every Submit and every Send. Claude never does.**
 
+## What's new (Dec 2026)
+
+Cold messages that read as templated or AI-written get ignored, and recipients say so. This update rewrites
+the outreach rules around that and adds tools that catch it before you send.
+
+- **Write it like a text.** Short sentences, at most one comma each, proof said the way you would say it
+  out loud, normal capitals. The ask is one sentence: "Would you have 10 min to <tell me X>?" Limits are
+  ceilings now: a one-line connection note is fine. The full list, and which older advice it replaces, is
+  in `references/writing-rules.md`.
+- **Your take, not Claude's.** Before drafting, Claude asks you what you think about each company (or
+  gives you three short options to pick from). Every claim about you must come from your Fact Sheet or
+  Story Bank.
+- **A review step before anything is handed to you.** Claude lints every draft, compares the whole batch,
+  then scores each draft on seven questions the way a busy recipient would read it. Saved templates get the
+  same review.
+- **`jsk check` catches more:** old template frames, weak asks ("Open to a call sometime?"), hedges, stock
+  phrases, no-name greetings, links or attachments in a first email, sentences with 3+ commas or 28+ words,
+  colon setups, all-lowercase text, subjects about you, and your own retired lines (`[writing]
+  burned_phrases` in the config).
+- **`jsk check --batch`** compares drafts with each other: the same ask, the same first sentence or opening
+  words, the same subject, and shared 5-word phrases (a shared skeleton). It reads a file split by `===`
+  lines, the Apply Loop Batch note itself, or a folder of drafts.
+- **A diagnosis checklist** for "I sent 30 to 40 cold emails and got zero replies":
+  `references/cold-email-diagnosis.md` (deliverability, targeting, the message, timing, follow-up,
+  measurement, plus a before and after).
+- **New commands:** `jsk brief` (one screen to start a session), `jsk stale` (who has gone cold; `--apply`
+  marks them dormant), `jsk reach` (shows the verified emails from `Data/reach.tsv` and the 1st-degree
+  status from `Connections.csv` it would add to your people notes; `--apply` writes them), and `jsk mark
+  --variant <tag>` so `jsk metrics` shows reply rates per version of your message.
+- **Changed:** the day-3 follow-up email no longer attaches the resume (no links or attachments in a first
+  email). `jsk mark --outreach sent --channel email` now also records the email, so nothing asks you to send
+  it again. `jsk due` folds plain items more than 7 days overdue into one "stale" line (`jsk due --all`
+  shows them); follow-up emails and application follow-ups never fold.
+
+### Updating an existing install
+
+Your config (`~/.config/job-search-kit/`) and your vault are never touched by an update. The copy in step 2
+overwrites the installed skill files, so step 1 finds any you edited yourself.
+
+1. **Look for your own edits first.**
+
+   ```bash
+   [ -d ~/claude-job-search-kit ] || git clone https://github.com/matis-tbc/claude-job-search-kit ~/claude-job-search-kit
+   diff -rq -x __pycache__ ~/claude-job-search-kit/skill/career-coach ~/.claude/skills/career-coach
+   ```
+
+   Each file listed differs between your clone and your install. If you edited one, copy it aside now. (If
+   the first line just cloned the kit, the list also includes this update's changes.)
+2. **Pull and copy.**
+
+   ```bash
+   cd ~/claude-job-search-kit && git pull
+   cp -R ~/claude-job-search-kit/skill/career-coach/. ~/.claude/skills/career-coach/   # note the /. at the end
+   ```
+
+3. **Check.** Every line of `doctor` should read ok or todo, and the tests should end in OK.
+
+   ```bash
+   python3 -I ~/.claude/skills/career-coach/scripts/cc.py doctor
+   python3 -I ~/.claude/skills/career-coach/scripts/test_cc.py
+   ```
+
+4. **Optional: refresh the example notes.** `setup` never overwrites, so the copies in your vault's
+   `Templates/` folder keep the old wording. Delete `Person note.md` and `Apply Loop Batch.md` there, then
+   run `python3 -I ~/.claude/skills/career-coach/scripts/cc.py setup`. It also creates an empty `Data/reach.tsv` for verified addresses.
+5. **Optional: retire your old lines.** Add this to your config, with lines from your old templates. Keep
+   the list on one line (the Python 3.9 config reader needs that):
+
+   ```toml
+   [writing]
+   burned_phrases = ["what I find interesting about", "a line from your old template"]
+   ```
+
+6. **Set up the `jsk` shortcut for good.** This README now says `jsk`, not `cc` (on a Mac `cc` is the C
+   compiler, and an old `alias cc=...` line hides it). Remove any old line, then add the new one (use
+   `~/.bashrc` instead of `~/.zshrc` if your shell is bash):
+
+   ```bash
+   grep -n "alias cc=" ~/.zshrc ~/.bashrc ~/.bash_profile 2>/dev/null   # delete every line this prints
+   grep -q "alias jsk=" ~/.zshrc 2>/dev/null || echo "alias jsk='python3 -I ~/.claude/skills/career-coach/scripts/cc.py'" >> ~/.zshrc
+   source ~/.zshrc
+   ```
+
+7. **Restart Claude Code**, then run `jsk due --all` and `jsk loop` to see everything that is waiting.
+   Anyone you logged before this update with `--outreach sent --channel email` may show EMAIL DUE once,
+   because the old command did not record the email. Fix each with
+   `jsk mark --person "Name" --email sent --date <the day you sent it>`.
+
+<details>
+<summary>Or let Claude do the update: paste this prompt into a new Claude Code session</summary>
+
+```text
+Update my claude-job-search-kit install to the latest version. Stop and show me the result after each step.
+1. If ~/claude-job-search-kit is missing, clone https://github.com/matis-tbc/claude-job-search-kit there.
+   Then run `diff -rq -x __pycache__ ~/claude-job-search-kit/skill/career-coach ~/.claude/skills/career-coach`
+   and tell me which files differ before you change anything. If any look like my own edits, copy them
+   to ~/claude-job-search-kit-backup first.
+2. Run `git pull` in ~/claude-job-search-kit, then
+   `cp -R ~/claude-job-search-kit/skill/career-coach/. ~/.claude/skills/career-coach/`.
+3. Run `python3 -I ~/.claude/skills/career-coach/scripts/cc.py doctor` and
+   `python3 -I ~/.claude/skills/career-coach/scripts/test_cc.py`. Tell me if anything fails.
+4. Ask me whether to refresh the Person note and Apply Loop Batch templates in my vault (delete them in
+   Templates/, then run cc.py setup) and whether to add a [writing] block with burned_phrases to my config.
+5. Show me any `alias cc=` line in ~/.zshrc, ~/.bashrc or ~/.bash_profile and remove it after I say yes.
+   Then add `alias jsk='python3 -I ~/.claude/skills/career-coach/scripts/cc.py'` to my shell profile if
+   it is not there.
+6. Read the README's "What's new" section and references/writing-rules.md. Then run cc.py due --all and
+   cc.py loop and tell me what is waiting. If someone I emailed cold before this update shows EMAIL DUE,
+   ask me the date I sent it and run cc.py mark --person "Name" --email sent --date <that date>.
+```
+
+</details>
+
+### Using the review step and the diagnosis
+
+- **Before you send anything:** say "review these drafts" (or paste your own template and say "review my
+  template"). Claude runs `jsk check` on each draft, `jsk check --batch` on the set, and the seven-question
+  recipient read, rewrites until each draft scores 7/7, then hands them over. By hand:
+
+  ```bash
+  jsk check --kind email --file draft.txt          # one draft
+  jsk check --batch drafts.md --kind email         # many: one file, each draft under a line like "=== Jane Doe, Acme"
+  jsk check --batch drafts/ --kind note            # or a folder with one .md or .txt file per draft
+  ```
+
+- **If nobody is replying:** say "I sent 30 cold emails and got zero replies". Claude works through
+  `references/cold-email-diagnosis.md` in order and writes down the one change to test first. Then tag each
+  new cold email with `jsk mark --person "Name" --outreach sent --channel email --variant <tag>` (that also
+  records the email) and compare variants with `jsk metrics`.
+
 ## What Claude does, and what it never does
 
 | Claude does on its own | Claude never does |
@@ -27,6 +157,8 @@ It stops and hands control to you at every login, CAPTCHA, attestation, payment 
 |---|---|---|
 | [Claude Code](https://docs.claude.com/en/docs/claude-code) | Required | Runs the skill |
 | Python 3.9 or newer (`python3 --version`) | Required | Runs `cc.py`. No packages to install. macOS ships 3.9 |
+| git (`git --version`) | Required | Clones and updates the kit |
+| macOS: Xcode Command Line Tools (`xcode-select --install`) | Required on a Mac | Provide the `python3` and `git` that macOS ships |
 | A notes folder | Required | Any folder of markdown files. [Obsidian](https://obsidian.md) is optional but nicer (links, dashboards) |
 | [Claude in Chrome](https://claude.ai/chrome) extension | Optional | Form filling and LinkedIn staging. Without it, Claude gives you answers to paste |
 | An email connector in Claude (for example Gmail) | Optional | Finds application confirmations and replies, writes follow-up drafts. Drafts only |
@@ -40,16 +172,17 @@ It stops and hands control to you at every login, CAPTCHA, attestation, payment 
 git clone https://github.com/matis-tbc/claude-job-search-kit ~/claude-job-search-kit
 mkdir -p ~/.claude/skills
 cp -R ~/claude-job-search-kit/skill/career-coach ~/.claude/skills/career-coach
-alias cc='python3 -I ~/.claude/skills/career-coach/scripts/cc.py'   # optional shortcut for this README
+alias jsk='python3 -I ~/.claude/skills/career-coach/scripts/cc.py'   # shortcut for this terminal
 ```
 
-Without the alias, `cc` below means `python3 -I ~/.claude/skills/career-coach/scripts/cc.py`.
+Without the alias, `jsk` below means `python3 -I ~/.claude/skills/career-coach/scripts/cc.py`. The alias lasts
+for one terminal window; add the line to `~/.zshrc` to keep it. Do not name it `cc`: that is the system C compiler.
 
 **2. Create your config and vault** (3 minutes). Use an existing Obsidian vault or a new folder:
 
 ```bash
-cc init --vault-path "$HOME/Documents/Job Search Vault"   # writes ~/.config/job-search-kit/config.toml
-cc setup                                                  # creates the folder, notes and job board list
+jsk init --vault-path "$HOME/Documents/Job Search Vault"   # writes ~/.config/job-search-kit/config.toml
+jsk setup                                                  # creates the folder, notes and job board list
 ```
 
 Neither command overwrites a file that exists, so both are safe on an existing vault.
@@ -60,7 +193,7 @@ value. See [Fill in your profile](#fill-in-your-profile) below.
 **4. Check it** (1 minute):
 
 ```bash
-cc doctor          # every line should read ok or todo; add --net to test the job board APIs
+jsk doctor          # every line should read ok or todo; add --net to test the job board APIs
 python3 -I ~/.claude/skills/career-coach/scripts/test_cc.py   # the test suite on a temp vault
 ```
 
@@ -90,7 +223,8 @@ Do it in this order, and stop and show me the result after each step:
 3. Run `cc.py setup`, `cc.py doctor --net` and `test_cc.py`. Tell me if anything fails.
 4. Read the README, skill/career-coach/SKILL.md and references/apply-loop.md so you know the rules:
    you never send or submit anything, no paid tools, numbers about me only from verified Fact Sheet
-   rows, a source URL for every person, never guess an email, no em dashes, and you do every step
+   rows, a source URL for every person, never guess an email, no em dashes, every message written like
+   a text and reviewed before it reaches me (references/writing-rules.md), and you do every step
    yourself except my Submit and Send clicks.
 5. Interview me for the Fact Sheet. Ask for my resume (I'll paste it or give you the PDF path),
    then go line by line: one row per number, title and date. Each row starts blocked, and I mark it
@@ -107,7 +241,8 @@ Do it in this order, and stop and show me the result after each step:
    than I have or requires a transcript, and give me a ranked shortlist of 5 with one line of
    reasoning each.
 10. Run my first Apply Loop batch on the roles I pick: name 1 or 2 people per role (warm paths
-   first, then the manager who owns the team), draft and check the LinkedIn notes, write the essays
+   first, then the manager who owns the team), draft the LinkedIn notes and run the review step on
+   them (cc.py check, cc.py check --batch, the recipient read), write the essays
    and cover letters, fill the forms in Chrome up to Submit if the extension is connected, and draft
    the day-3 follow-up emails into a batch note. I click every Submit and Send and tell you what I sent.
 11. Finish by writing the Next Session note, with the date the follow-up emails go out and the date
@@ -123,7 +258,7 @@ by hand. All paths are inside your vault and set in `[paths]` in the config.
 
 | What | Where | What goes in it | Time |
 |---|---|---|---|
-| Config | `~/.config/job-search-kit/config.toml` | `[profile]` name, school, degrees, graduation, start date. `[search]` home region and its share of each shortlist (`0` turns it off), role families, max years. `[[lanes]]` the kinds of roles you want. `[[phases]]` your search calendar. `[linkedin] premium` (300-character notes) or free (200). `[[proofs]]` one tag per proof point you cite | 5 min |
+| Config | `~/.config/job-search-kit/config.toml` | `[profile]` name, school, degrees, graduation, start date. `[search]` home region and its share of each shortlist (`0` turns it off), role families, max years. `[[lanes]]` the kinds of roles you want. `[[phases]]` your search calendar. `[linkedin] premium` (300-character notes) or free (200). `[[proofs]]` one tag per proof point you cite. `[writing] burned_phrases` (optional) lines from your old templates that `check` should flag | 5 min |
 | Fact Sheet | `Career/Resume/Fact Sheet.md` | One row per number, title and date on your resume. Every row starts blocked. Mark it `verified` (a record backs it) or `decided` (you will defend it in an interview). Only those rows can appear in anything Claude writes | 20 min |
 | Standard Answers | `Career/Job Search/Standard Answers.md` | Contact details, each degree, GPA, start date, work authorization, sponsorship, relocation, transcript policy, EEO (decline by default), work history with exact titles and dates | 5 min |
 | Story Bank | `Career/Job Search/Story Bank.md` | Five real STAR stories, each with a one-line lesson. Every essay is written from these, a different story per question | 15 min |
@@ -138,22 +273,23 @@ Say these to Claude. The CLI line is what Claude runs, or what you can run yours
 
 | Step | You say | What happens | CLI |
 |---|---|---|---|
-| 1. What's due | "what's due" or "run the apply loop" | Follow-ups due today: whose day-3 email is due, who needs a LinkedIn note first, what you applied to cold | `cc loop --due --days 3`, `cc due` |
-| 2. Find roles | "what got posted this week" | Sweeps about 140 public boards for business roles posted in the last 7 days asking for at most 2 years, then vets and ranks them | `cc sweep` |
-| 3. Find people | "who should I reach out to at Acme" | Warm paths first, then the manager who owns the team, each with a source URL | `cc warm --company Acme` |
-| 4. Draft | "draft openers for Jane" | A connection note and a message: your take on one dated thing the company did, one verified fact, and "Would you have 10 minutes for a call on X?" | `cc check --kind note` |
-| 5. Apply | "prep the form", then "fill it" | Live form questions (transcript-required roles flagged), answers, essays, cover letter; Chrome fills up to 5 tabs and stops before Submit | `cc questions` |
-| 6. Log | "sent Jane a note", "I applied to Acme" | Records the send, the channel and the application, checks your inbox for the confirmation, sets follow-up dates | `cc mark`, `cc applied` |
-| 7. Weekly | "what's working" | Reply, accept and screen rates by week, channel, person kind, proof point and opener style | `cc metrics` |
+| 0. Start | "where am I" or "brief me" | Live loops, people who replied, the next steps ranked | `jsk brief` |
+| 1. What's due | "what's due" or "run the apply loop" | Follow-ups due today: whose day-3 email is due, who needs a LinkedIn note first, what you applied to cold | `jsk loop --due --days 3`, `jsk due` |
+| 2. Find roles | "what got posted this week" | Sweeps 138 public job boards for business roles posted in the last 7 days asking for at most 2 years, then vets and ranks them | `jsk sweep` |
+| 3. Find people | "who should I reach out to at Acme" | Warm paths first, then the manager who owns the team, each with a source URL | `jsk warm --company Acme` |
+| 4. Draft | "draft openers for Jane" | A connection note and a message written like a text: your take on one dated thing the company did, one verified fact said plainly, and "Would you have 10 min to <tell me X>?". Reviewed before you see it | `jsk check --kind note`, `jsk check --batch` |
+| 5. Apply | "prep the form", then "fill it" | Live form questions (transcript-required roles flagged), answers, essays, cover letter; Chrome fills up to 5 tabs and stops before Submit | `jsk questions` |
+| 6. Log | "sent Jane a note", "I applied to Acme" | Records the send, the channel and the application, checks your inbox for the confirmation, sets follow-up dates | `jsk mark`, `jsk applied` |
+| 7. Weekly | "what's working" | Reply, accept and screen rates by week, channel, person kind, proof point, opening move and variant; who has gone cold | `jsk metrics`, `jsk stale` |
 
 Logging by hand, if you prefer:
 
 ```bash
-cc mark --person "Jane Doe" --outreach sent --channel note       # sent a connection note today
-cc mark --person "Jane Doe" --accepted                           # she accepted
-cc applied --company "Acme" --role "BizOps Associate" --resume "Resume.pdf"
-cc mark --person "Jane Doe" --email sent                         # sent the day-3 follow-up email
-cc mark --person "Jane Doe" --outreach replied --replied-via email
+jsk mark --person "Jane Doe" --outreach sent --channel note --variant question-open   # sent a note today
+jsk mark --person "Jane Doe" --accepted                           # she accepted
+jsk applied --company "Acme" --role "BizOps Associate" --resume "Resume.pdf"
+jsk mark --person "Jane Doe" --email sent                         # sent the day-3 follow-up email
+jsk mark --person "Jane Doe" --outreach replied --replied-via email
 ```
 
 The full cycle, with timings and the email template, is in `skill/career-coach/references/apply-loop.md`.
@@ -164,7 +300,7 @@ vault, not from an old chat.
 
 - **Everything stays local.** Your config lives in `~/.config/job-search-kit/`, your notes in your
   vault. Nothing in this repo holds your data, and `.gitignore` blocks `config.toml`,
-  `Connections.csv` and `messaged.tsv` in case you work inside the clone.
+  `Connections.csv`, `messaged.tsv`, `reach.tsv` and `Company Follows.csv` in case you work inside the clone.
 - **Network calls** from `cc.py` go only to public job board APIs (Greenhouse, Lever, Ashby, BambooHR)
   and careers pages you point it at. No telemetry, no accounts, no API keys.
 - **Claude sees what you share in a session**, as with any Claude Code use: your resume, notes and
@@ -178,16 +314,20 @@ vault, not from an old chat.
 
 | Symptom | Fix |
 |---|---|
-| `no config at ...` | Run `cc init --vault-path "<folder>"`, or set `JOB_KIT_CONFIG=/path/to/config.toml` |
-| `vault not found at ...` | Run `cc setup` (it creates the folder), or fix `[paths] vault` in the config |
+| `no config at ...` | Run `jsk init --vault-path "<folder>"`, or set `JOB_KIT_CONFIG=/path/to/config.toml` |
+| `vault not found at ...` | Run `jsk setup` (it creates the folder), or fix `[paths] vault` in the config |
 | `config ... could not be read` on Python 3.9 or 3.10 | The fallback parser reads a subset of TOML: keep arrays on one line and quote every string |
 | `doctor` shows `todo profile` | `[profile] name` is still the example. Replace every example value in the config |
 | `check` refuses a number about you | Mark its Fact Sheet row `verified` or `decided`, or drop the number. Company numbers you cite: `--allow '$140M'` |
-| `sweep` finds nothing | Run `cc doctor --net` to test the board APIs; try `cc sweep --days 30`; add your own boards with "add Acme's job board" |
+| `sweep` finds nothing | Run `jsk doctor --net` to test the board APIs; try `jsk sweep --days 30`; add your own boards with "add Acme's job board" |
+| `clang: error: no input files` after typing `cc ...` | `cc` is the system C compiler. The kit's shortcut is `jsk`: run the alias line from the Quickstart again (it lasts one terminal), or add it to `~/.zshrc` |
+| `reach` says ambiguous | Two notes or two `reach.tsv` rows fit one name. Make the `reach.tsv` name match the note's file name exactly, and keep one row per person |
 | The skill does not trigger | Check `~/.claude/skills/career-coach/SKILL.md` exists, restart Claude Code, then say "career coach" |
 | Claude cannot fill forms | Install Claude in Chrome, sign in, connect it to Claude Code and allow it on the job board sites |
-| `metrics` is all zeros | Nothing is logged yet. Log sends with `cc mark --person ... --outreach sent --channel note` |
-| `mark` changed nothing | Person fields (`--channel`, `--email`, `--tier` ...) need `--person`; company changes need `--company` and `--status` |
+| `metrics` is all zeros | Nothing is logged yet. Log sends with `jsk mark --person ... --outreach sent --channel note` |
+| `mark` changed nothing | Person fields (`--channel`, `--email`, `--tier`, `--variant` ...) need `--person`; company changes need `--company` and `--status` |
+| `check --batch` says the drafts share a phrase | That line is a template. Say it differently in each draft, or cut it. Two drafts may share names and filler words, not 5-word runs |
+| `due` shows a "stale: N" line | Those items are more than 7 days overdue. `jsk due --all` lists them; `jsk stale` marks people dormant after you say yes |
 
 ## Layout
 
@@ -199,8 +339,8 @@ claude-job-search-kit/
     SKILL.md                     what Claude reads
     config.example.toml          copied by `cc.py init`
     data/ats.tsv                 seed list of public job boards
-    references/                  sourcing, scoring, people, openers, writing rules, apply loop, cover letters,
-                                 browser playbook, vault formats
+    references/                  sourcing, scoring, people, openers, writing rules, cold email diagnosis,
+                                 apply loop, cover letters, browser playbook, vault formats
     scripts/cc.py                the CLI (stdlib only)
     scripts/test_cc.py           tests on a temp vault and config
     templates/                   vault notes copied by `cc.py setup`

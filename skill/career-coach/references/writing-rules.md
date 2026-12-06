@@ -1,73 +1,145 @@
 # Writing rules
 
-These apply to every connection note, message, email, form answer, essay, cover letter line
-and resume bullet. They came from real feedback on drafts that did not work.
+These apply to every connection note, message, email, form answer, essay, cover letter line and resume
+bullet. They came from real feedback on drafts that did not work.
+
+The outreach sections were rewritten in December 2026. The reason is simple: people who get cold messages
+now get many AI-written ones, and they spot a templated or polished message in the first line and stop
+reading. Some say so. What works is a message that sounds like a person typed it, about one thing that is
+theirs, with the sender's own take. Where this file and older advice disagree, this file wins. The table at
+the end lists what changed.
 
 ## Format
 
-- **No em dashes**, anywhere. Not in notes, answers, run logs or chat. Use a comma, a period or a colon.
-  A spaced en dash counts as an em dash. `cc.py check` and every upsert refuse them.
+- **No em dashes**, anywhere. Not in notes, answers, run logs or chat. Use a comma or a period (a colon
+  is fine in answers and essays; in outreach it reads as a setup, see below). A spaced en dash counts as
+  an em dash. `cc.py check` and every upsert refuse them.
 - No emojis. At most one exclamation point, usually none.
 - No "As a ..." openings. No flattery that could be sent to anyone.
 - Never: "I hope this message finds you well", "I came across your profile", "passionate", "excited to
-  connect", "pick your brain", "leverage", "synergy", "delve", "touch base", "circle back". `cc.py check`
-  warns on these.
+  connect", "pick your brain", "leverage", "synergy", "delve", "touch base", "circle back", "just
+  following up", "just checking in". `cc.py check` warns on these.
 
-## End on a concrete ask
+## Write it like a text
 
-Every note, message and email ends with one closing sentence that is easy to say yes to:
+Every note, message and email. Not form answers or essays: those can run longer and use full sentences.
 
-- Standard: "Would you have 10 minutes for a call on <something specific to them>?" Good values for X:
-  how the team hires for the role, what the role owns first, where a new generalist would help most in
-  the team's next year.
-- Also fine: "Is there a new grad ops role I should apply to, or someone on your team you'd point me to?"
-- Weak: "Open to connecting?", "Would love to connect.", "Let me know if you'd like to chat sometime.",
-  a clipped "10 min on X?", coffee offers, "happy to meet", a sign-off line after the ask.
+- **Short sentences.** Fragments are fine. One idea per line.
+- **At most one comma per sentence**, usually none. No colon setups ("X is where Y gets real: ...").
+  `cc.py check` warns at 3 or more commas or 28 or more words in one sentence, and on a colon setup.
+- **Normal capitals.** Casual, not careless. No all-lowercase, no typos on purpose, no slang the user
+  does not use. Plain, not broken.
+- **Proof said out loud, not as a resume bullet.** "I ran sponsorships for my school's robotics club"
+  beats "Led corporate sponsorship strategy for the State Robotics Club for 2+ years, closing 12
+  sponsors." Use a number only when it does real work, and not in every message.
+- **The user's own take, not a fact list.** Say what the user thinks about one thing they did, in one
+  plain sentence. Never explain their own company back to them: they know their launch better than you
+  do. The take is the user's opinion, never Claude's: before drafting, ask the user one question per
+  company ("What do you make of their second test site?"), or offer three short takes to pick from, and
+  use their answer in their words.
+- **Every first-person claim is sourced.** "I ran X", "it came down to Y", "we cut Z": each traces to a
+  Fact Sheet row or a Story Bank story. If it does not, cut it. Never invent a detail to make a line land.
+- **No hedges.** Not "I think", "I'd guess", "seems like", "looks like", "reads like", "must be",
+  "I was wondering if", "just wanted to". Say it or cut it. Cut lines that carry no information: a
+  standalone "congrats on the round", trivia about the person's background, school details nobody
+  asked for.
+- **No old template frames.** "What I find interesting about", "To me the", "gets real", "is the kind
+  of ... I want", "is the seat I want", "sits between", "the stretch of". These read as generated.
+  `cc.py check` warns on them. When one of the user's own lines stops working, add it to `[writing]
+  burned_phrases` in the config and `check` will flag it from then on.
 
-Exactly one ask per draft, and it is the last sentence. `cc.py check` warns when a note, message or
-email does not end on a question. A time ask ("10 minutes") is not read as a claim about the user.
+## Sendable as is
 
-## Outreach messages: what goes in
+Draft it so the user can send it without trimming.
 
-The rules for every connection note, InMail, LinkedIn message and email:
+- **Email body:** 2 to 4 short lines, about 50 to 120 words.
+- **LinkedIn message:** 60 to 100 words.
+- **Connection note:** one or two lines is fine. The 200 or 300 character limit is a ceiling, not a
+  target. A short note that names their thing beats a padded one.
+- **Text:** 1 to 3 short lines.
+- **Calendar invite:** title like `Alex + Jordan`, description one line, no greeting, no sign-off.
+- No thank-you filler, and no "X connected us" when they already know.
+- Hand it over ready to use: an email draft, a staged note, a prefilled invite the user opens and sends.
 
-- **Open with a first-person take, not a list of facts.** "What I find interesting about X is ...",
-  "To me, the hard part of X is ...". Never explain the recipient's own company to them: they know
-  their launch better than you do. Dig past the press release for the take.
-- **No hedges and no filler.** No "seems like", "looks like", "reads like", "I'd guess", "must be" about
-  facts (`cc.py check` warns on these). Cut lines that carry no information: a standalone "congrats on
-  the round" opener, trivia about the person's background ("I saw you did your PhD on X"), school or
-  program details nobody asked for.
-- **One proof** from the Fact Sheet that maps to the role. Lead with scale and relevance (below).
-- **One ask**, as above.
-- **Length:** connection notes run to the config's limit: 250 to 300 characters with Premium (150 to
-  200 free) so the ask is a full sentence; `cc.py check --kind note` warns when a note is short.
-  Messages aim for 60 to 90 words; follow-up emails stay under 120.
-- **Subject lines** are a short phrase about their thing ("Selling to utilities twice"), never "from a
-  State University senior". "Fellow <school> grad, <company> question" only for real alumni.
+## The ask
+
+One clean sentence, and it is the last one: **"Would you have 10 min to <tell me X>?"** X is specific to
+the person: "tell me how your ops team splits time between the two sites", "tell me what the BDR role in
+Chicago owns in its first 90 days". Use 15 min for a path-and-advice ask: "Would you have 15 min to tell
+me how you went from consulting to running ops?"
+
+- Never: "Open to a call sometime?", "10 min sometime?", "Got 10 min?", "Happy to hop on", a line
+  saying a time works for you (of course it does, you are asking), "Would love to connect", "Open to
+  connecting?", coffee offers, a sign-off line after the ask.
+- A referral ask names the req plainly: "Would you be OK referring me for the Business Operations
+  Associate role?"
+- Exactly one ask. `cc.py check` warns when a note, message or email does not end on a question, and on
+  the weak asks above. A time ask ("10 min") is not read as a claim about the user.
+
+## Each message has its own angle
+
+- **Vary the opening move:** a question, your reason for writing, a plain observation, a shared link
+  (same school, same club, same old employer). Examples in `openers.md`.
+- **No shared skeleton across a batch.** No line, opening, subject or ask repeated across drafts.
+  `cc.py check --batch` flags them.
+- **Two people at one company get different questions.**
+- If it could go to another company with the name swapped, rewrite the opening.
 - **When the user admires the person**, build the message on that person's path and ask to learn how
   they work. It is worth 10 minutes to them even with no job at stake; do not say so.
-- **Never offer to work for less, or for equity, in writing.** If it ever comes up, it is for a call.
-- **Confidential or over-specific details:** say the count, not the names ("built pitch decks for 3
-  new markets", not the list of cities). Keep the names on the Fact Sheet for an interview.
+
+## Sound like your own idea, and name the exact thing
+
+- The reason for writing is the user's own curiosity or take. Never lead with "X suggested I talk to
+  you" or anything that reads like an assignment. A referrer gets a short credit later in the message,
+  at most. `cc.py check` warns when the first sentence leads with who sent you.
+- Name the exact thing: "the interview process for the BDR role in Chicago", never "the process" or
+  "the role".
+- When the user rewrites a draft and hands it back, use their text as is. When they paste their own
+  draft for help, edit surgically: keep their words and order, fill a missing detail, cut what is over
+  the top, and list what changed. A full rewrite reads as AI and not as them.
+
+## Subject lines
+
+A short phrase about their thing: "Your second test site", "Selling to utilities twice". Never about the
+user ("From a State University senior", "Seeking opportunities", "Introduction"). "Fellow <school> grad,
+<company> question" only for real alumni. Each email in a batch gets its own subject. When a draft starts
+with a `Subject:` line, `cc.py check` warns on a long subject or one about the user.
 
 ## Who gets which message
 
 - **Warm paths first**, every batch: 1st-degree connections, alumni, coworkers, connectors.
 - **Target the manager who owns the team** the user would join (the BD or partnerships manager, the
-  head of business operations, a chief of staff). A founder only at a company under about 50 people.
-  VPs and C-suite only through an intro. At most 2 people per company per batch, never the same text.
+  head of business operations, a chief of staff), or someone already doing the job. A founder only at a
+  company under about 50 people. VPs and C-suite only through an intro.
+- **At most 2 people per company per wave**, never the same text, each with their own question.
 - **Friends get a text in the user's own words, not a LinkedIn draft.** A 1st-degree connection is not
   automatically a friend: ask the user which ones they actually know before drafting. At a company
   where a friend works, hold cold notes there until the friend answers.
-- **Day 3 after applying**, with a LinkedIn touch already sent and no reply, the follow-up email opens
-  "I applied for <role> and sent you a note on LinkedIn" and adds a new take, one proof, the resume and
-  the same ask. Template: `apply-loop.md`.
+- **Cadence:** a LinkedIn touch on day 0. If there is no accept or reply, an email on day 3, only to a
+  sourced address. After an application, that email says the user applied and sent a note
+  (`apply-loop.md`).
+
+## Follow-ups and timing
+
+- **One bump per channel, then stop.** A bump adds one new thing (a detail, a narrower question). It
+  never just says "following up".
+- **Never follow up in a public comment** on their post. Use a message or the email thread.
+- **Respect their timeline.** Before any check-in, find their own words about timing in the thread ("I'll
+  get back to you by Tuesday") and quote them. Wait until 2 to 3 business days past that date, longer
+  over holidays or when they are doing something for the user (a referral, a special ask). Nudge sooner
+  only when a competing deadline forces it. Put the planned date in the person note, not "send now".
+- **Read the whole thread first** (LinkedIn, email, call notes) before suggesting a next step. Keep what
+  was already agreed. Do not repeat contact details they already have.
+- A follow-up skips intro lines they have already seen ("fellow State grad here").
 
 ## Replying to a reply
 
 One or two short lines. Answer their question, add the one detail that prevents a misread, and if the
 first message already asked for a call, close with a soft open door instead of asking again.
+
+**If someone asks whether a message was written with AI, answer plainly**, in the user's own words: Claude
+helps research and draft, and the user reads, edits and sends every message. Do not deny it, do not
+over-explain, and do not draft that reply in the polished voice that prompted the question.
 
 ## Paste-ready text
 
@@ -78,14 +150,16 @@ the user says they are editing a draft themselves, stop updating it and give rep
 When offering meeting times, check the user's calendar for real gaps and convert to the other person's
 time zone.
 
-## Lead with your strongest credential, in plain words
+## Proof: one, said plainly
 
-For BD, sales and partnerships outreach, the first line about the user should show scale and relevance
-at once: the role, how long, and the outcome ("I ran sponsorships for our robotics club for 2+ years
-and closed 12 corporate sponsors"). Do not lead with one narrow artifact ("I built a strategy deck
-for..."). It undersells. Then one short line on why this person, then the ask.
+For BD, sales and partnerships outreach, the proof should show scale and relevance at once, said the way
+the user would say it out loud: "I ran sponsorships for our robotics club and closed 12 sponsors." Do not
+lead with one narrow artifact ("I built a strategy deck for..."). It undersells. Keep durations and
+numbers accurate to the Fact Sheet's rows.
 
-Keep durations accurate to the Fact Sheet's titles and dates.
+- **Never offer to work for less, or for equity, in writing.** If it ever comes up, it is for a call.
+- **Confidential or over-specific details:** say the count, not the names ("built pitch decks for 3
+  new markets", not the list of cities). Keep the names on the Fact Sheet for an interview.
 
 ## Outcome numbers, not activity counts
 
@@ -152,10 +226,31 @@ who owns the work.
 
 ## Voice
 
-Read the `voice_samples` in the config. Match them: contractions, plain words, short sentences, second
+Read the `voice_samples` in the config and match them: contractions, plain words, short sentences, second
 person. Start with "Hi <first name>," (or "Hey" for a peer, an alum or someone the user has met).
 
 ## Before you hand a draft over
 
-Read it as the recipient. Would they know in the first line why this is to *them*? Is there exactly one
-concrete ask? Could it be sent to a different company with the name swapped? If yes, rewrite the hook.
+Run the review in SKILL.md ("Review before handing over") on every draft and every batch: `cc.py check`
+per draft, `cc.py check --batch` across the batch, then the seven-question read as the recipient. Hand over
+only drafts that pass.
+
+## What changed in December 2026
+
+These replace the older polished-voice guidance. If an older note, template copy or example in the vault
+says otherwise, follow this table.
+
+| Before (Nov 2026) | Now |
+|---|---|
+| Open with "What I find interesting about X is ..." or "To me, ..." | Say the take plainly, in your own words. Those frames are flagged as AI-sounding (outreach only; an essay may still open with a take) |
+| Ask: "Would you have 10 minutes for a call on X?" | "Would you have 10 min to <tell me X>?", or 15 min for path and advice |
+| Connection notes: aim for 250 to 300 characters with Premium; `check` warned on short notes | The limit is a ceiling. One line is fine, and `check` no longer warns on short notes |
+| Proof as the resume line, with the number | Proof said out loud; a number only when it does real work |
+| Polished, complete sentences | Write it like a text: short sentences, one comma at most, normal capitals |
+| Claude supplies the take on the company | The user supplies it: Claude asks, or offers three options to pick from |
+| One opener structure reused across a batch | A different opening move per person; `check --batch` flags shared lines |
+| Day-3 email: "My resume is attached" | No attachment or link in a first email; the resume is already in with the application |
+| Messages 60 to 90 words, emails under 120 | Message 60 to 100 words; email body 2 to 4 short lines, 50 to 120 words |
+
+Unchanged: no hedges, no fact lists, one proof, one ask, no em dashes, numbers about the user only from
+verified Fact Sheet rows.

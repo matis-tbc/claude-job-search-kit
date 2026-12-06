@@ -24,7 +24,7 @@ or launch.
 
 1. **The user's own lists.** `Target Companies.md`, `Data/Company Follows.csv` (LinkedIn export of
    companies they follow), `seeded` company notes, anything they paste.
-2. **The seed boards** in `Data/ats.tsv` (`cc.py sweep`). The kit ships with about 140 public boards,
+2. **The seed boards** in `Data/ats.tsv` (`cc.py sweep`). The kit ships with 138 public boards,
    weighted toward hardware, energy, space, robotics and AI. Add the user's own sectors early: one
    `cc.py jobs --company X --careers-url <url>` per company caches its board.
 3. **Fresh funding news.** Run several searches in one turn:

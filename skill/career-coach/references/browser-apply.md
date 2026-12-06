@@ -183,9 +183,9 @@ clicks Send. One profile at a time, only for people with a person note, a source
    textarea with the native value setter plus input and change events. The character counter updating
    confirms LinkedIn registered it. Stop before Send.
 4. **Note length:** 300 characters with Premium, 200 on a free account (`[linkedin]` in the config;
-   `cc.py check --kind note` enforces it and warns under limit minus 50). With Premium, write 250 to 300
-   characters so the note ends on a full-sentence ask: "Would you have 10 minutes for a call on X?",
-   never a clipped "10 min on X?". Free accounts get only a few personalized notes a month.
+   `cc.py check --kind note` enforces it). The limit is a ceiling, not a target: one or two lines that
+   name their thing and end on the ask ("Would you have 10 min to tell me X?") is the goal
+   (`writing-rules.md`). Free accounts get only a few personalized notes a month.
    If the regular invite page will not take a script value, use the `find` tool for the dialog's
    textbox, click that ref and type; the invite modal is often not reachable by `document.querySelector`.
 5. **Messages and InMail:** regular LinkedIn compose resists scripting; **Sales Navigator compose**
@@ -202,7 +202,7 @@ clicks Send. One profile at a time, only for people with a person note, a source
    user says so.
 7. At most 5 staged at a time, within the tab cap, and keep connection requests to about 15 to 20 a
    day. Every note is written for that person. No automation tools, no identical text to many people:
-   both get accounts restricted.
+   both get accounts restricted. Run `cc.py check --batch` on the staged batch first.
 8. **Platform limits:** LinkedIn caps InMail *sends* per month regardless of credits left ("You have
    reached the limit of InMail sends for this month"), and Sales Navigator rate-limits searches after
    roughly 100 in a few hours ("You've reached the request limit"). Pace lookups (collect profile URLs

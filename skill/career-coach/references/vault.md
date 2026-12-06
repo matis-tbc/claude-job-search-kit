@@ -12,6 +12,7 @@ company or person notes.
   Data/ats.tsv                  job boards for sweep (seeded by cc.py setup, appended by cc.py jobs)
   Data/Connections.csv          optional LinkedIn export (read by cc.py warm)
   Data/messaged.tsv             optional: name, messages, last (no message content)
+  Data/reach.tsv                optional, kept by hand: name, email, linkedin_degree, source (cc.py reach)
   Data/Company Follows.csv      optional seed list
   Application Tracker.md        hand-kept table (cc.py import-tracker reads it)
   Standard Answers.md           every repeated form answer
@@ -27,7 +28,23 @@ company or person notes.
 ```
 
 People who already have a note in `<people>` or any folder in `[warm.people_dirs]` are never duplicated:
-the script adds a `## Career outreach` block to the existing note and leaves the rest alone.
+the script adds a `## Career outreach` block to the existing note and leaves the rest alone. Any note in
+those folders with that block counts as a career contact (for `loop`, `metrics`, `brief`, `stale` and
+`reach`), with or without the `career/research` tag.
+
+**How the script edits your notes.** `mark`, `stale --apply` and `reach --apply` change only the lines of
+the keys they set (or add a line before the closing `---`), so other keys, comments, block values, nested
+maps, line ends and the body stay byte for byte. They read strictly as UTF-8 and write through a temp file
+in the same folder, so a symlinked note stays a symlink and its permissions stay as they were. A note they
+cannot edit that way is left alone with a WARN line naming it (`mark` stops instead): not UTF-8, no
+frontmatter, a repeated key, a list, block or flow value (`[a, b]`) where one value goes, read-only, or in
+a `[paths] protected` folder. `stale --apply` and `reach --apply` print how many notes they wrote and
+skipped, and exit 1 when they skipped any.
+
+`upsert-company`, `upsert-person` and `applied` are different: they rewrite the whole frontmatter of the
+note they update (the order and the quoting are the script's). On a note you edited by hand they may drop
+comments, keys with spaces, `|` block values and nested maps. Keep those in the `## Notes` section instead.
+They refuse a note that is not UTF-8, read-only or protected, and they keep its line endings (LF or CRLF).
 
 Tags: companies `career/research` + `type/tracker`; people `career/research` + `type/reference`; run logs
 `career/research` + `type/log`. If the user has their own tag system, ask before adding new tags.
@@ -43,7 +60,10 @@ not required; `cc.py status` and `cc.py due` print the same information.
 | `fit`, `stage`, `last_round`, `hq`, `home_region`, `best_role`, `roles_open`, `signal`, `signal_date`, `warm`, `lane`, `sector`, `domain`, `updated` | skill | overwritten each run when provided |
 | `status`, `priority`, `next_action`, `next_date` | user | set only when empty; `--force-human` only if they asked |
 | `outreach`, `last_contact`, `next_touch` (people) | user | set only when empty |
-| `channel`, `sent_on`, `accepted_on`, `email_drafted`, `email_on`, `replied_on`, `replied_via`, `proof`, `tier`, `earlier_rounds` (people) | user, via `cc.py mark` | written only by `mark` on the user's say-so; read by `loop` and `metrics` |
+| `channel`, `sent_on`, `accepted_on`, `email_drafted`, `email_on`, `replied_on`, `replied_via`, `proof`, `tier`, `variant`, `earlier_rounds` (people) | user, via `cc.py mark` | written only by `mark` on the user's say-so; read by `loop` and `metrics` |
+| `email`, `email_source`, `linkedin_degree` (`1st` or `pending`), `degree_source` (people) | user, via `cc.py reach --apply` | filled from `Data/reach.tsv` and `Connections.csv`; an email already on a note is never replaced, a degree only moves up |
+| `dormant_on` (people) | user, via `cc.py stale --apply` | set with `outreach: dormant` after the user agrees to the dry-run list |
+| `focus` (companies, `true`) | user | optional; keeps a company in `brief`'s live loops and holds its people back from `stale` |
 | `<!-- cc:x -->` blocks | skill | replaced (signals and people are merged, log is appended) |
 | `## Notes` and anything outside blocks | user | never touched |
 
@@ -60,10 +80,46 @@ round), `--accepted` (`accepted_on`, `next_touch` the next day for the message),
 not yet contacted it counts as the first touch: `outreach: sent`, `channel: email`), `--replied-via
 linkedin|email|text|phone` (`replied_via`, `replied_on` if empty, and `outreach: replied`), `--proof <tag>`
 (a `[[proofs]]` tag from the config; otherwise `metrics` infers it from the draft matching the channel) and
-`--tier 1|2|3`. A new `--outreach sent` after `replied`, `meeting`, `dormant` or `closed` starts a new
-round: the old loop dates move to `earlier_rounds` so `loop` and `metrics` see the new send, not the old
-reply. Person flags without `--person`, bad dates and multi-line values exit 2 and change nothing.
+`--tier 1|2|3` and `--variant <tag>` (which version of the message went out; `metrics` groups by it). The
+variant belongs to the first-touch send of a round: a later mark keeps it, and a new round clears it.
+`--outreach sent --channel email` (a cold email as the first touch) also sets `email_on` and the
+`email-sent` follow-up, so `loop` never asks for a second cold email. `--replied-via` on a dormant person
+brings them back (`outreach: replied`; `dormant_on` moves to `earlier_rounds`). A new `--outreach sent`
+after `replied`, `meeting`, `dormant` or `closed` starts a new
+round: the old loop dates, `dormant_on` and `variant` move to `earlier_rounds` so `loop` and `metrics` see
+the new send, not the old reply. Person flags without `--person`, bad dates and multi-line values exit 2 and change nothing.
 `cc.py lint` flags a `channel` outside that list.
+
+## reach.tsv (`cc.py reach`)
+
+A hand-kept, tab-separated file in `Data/` for verified contact facts: `name`, `email`, `linkedin_degree`
+(`1st`, `pending` or empty) and `source` (where the address was published, or "they gave it to me in the
+thread"). A row with an email and no source is refused: never a guessed address. `cc.py reach` prints what
+it would change; `cc.py reach --apply` writes `email`, `email_source`, `linkedin_degree` and
+`degree_source` on matching People notes. A row matches the note whose file name is exactly its name
+first, else the one note with the same name ignoring case, accents and punctuation (any script works). A
+parenthetical is part of the name, so `Jane Doe (Acme)` never fills `Jane Doe (Globex)`. `Connections.csv`
+adds `linkedin_degree: 1st` when the profile URL matches, or the name and company do. Anything ambiguous (a
+row that fits two notes, two rows for one note, two connections for one note) is reported and nothing is
+written for it. A different email already on a note is reported as a conflict and left alone. The file is
+read as UTF-8 (a byte order mark is fine), the header may use any case or spaces (`LinkedIn Degree`), and
+a value with a line break or an em dash is refused with its line number. `cc.py setup` creates it with
+just the header line.
+
+## Brief, due and stale
+
+`cc.py brief` prints live loops (company status talking, interviewing or offer, or `focus: true`), people
+who replied (`outreach` replied or meeting, or a `replied_on` date), the next steps due within 3 days ranked
+(live loops, then replies, then applications, then the rest) and a pipeline line. `cc.py due` and `brief`
+fold only plain items more than 7 days overdue into one "stale: N" line (`due --all` lists them): a person
+with outreach sent and no reply whose company is not held, or a company's own next date at a company that
+is not held. Follow-up emails (EMAIL DUE, NOTE FIRST) and application follow-ups never fold. `cc.py stale`
+lists people with `outreach: sent`, no reply and no touch in 21 days (`--days N`, 1 or more), holding back
+anyone who replied, anyone at a company that is applied, talking, interviewing or has an offer, a
+`focus: true` company, anyone with no dated touch, and anyone whose `next_touch` is today or later.
+`--apply` sets `outreach: dormant` and `dormant_on` (and `sent_on` from `last_contact` when it is missing),
+only after the user says yes. Company names match however the note links them: `[[Acme]]`,
+`[[Companies/Acme]]` and `[[Acme Inc]]` are one company.
 
 ## Applications block (`cc.py applied`)
 
@@ -73,7 +129,8 @@ is keyed by role and link, so a rerun adds nothing. `applied` also sets `status:
 `next_action` and `next_date` (applied + 10 days, only while the status is at or before `applied`) and
 appends a log line. `cc.py due` merges company `next_date`, person `next_touch` (else `last_contact` + 7
 for `sent`) and each row's follow-up date, plus a day-3 item for an application with no referral and no
-one in the People block.
+one in the People block. Once a company is `interviewing` or has an `offer`, its application follow-ups
+and its EMAIL DUE and NOTE FIRST items stop: the loop is live.
 
 ## Company JSON (`cc.py upsert-company file.json`)
 
