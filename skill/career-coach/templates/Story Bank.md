@@ -27,6 +27,14 @@ Add a story the day something happens, while you still remember the details. Fiv
 
 Mark a row **GAP** when you have no real story yet. Never fill a gap with an invented one; leave it and tell Claude to pick another question type.
 
+## Problems I have run into
+
+One line each, in your words, only true details. These make the best bridges in outreach: a company that solves a problem you hit hears "I lived this" without you saying it. Claude adds a line here when you confirm a story it offered ("s" in the handoff).
+
+| Problem | Where | One line, the way you would say it | Fact Sheet row it ties to |
+|---|---|---|---|
+| Example: parts went missing between two shops | Ops internship | "Parts kept going missing between our two shops, so I built a tracking tool that 150 people used every day." | tracking tool users |
+
 ## Story format (STAR plus a lesson)
 
 Copy this block for each story. Keep each part to one to three sentences; Claude expands or trims to the form's word limit.

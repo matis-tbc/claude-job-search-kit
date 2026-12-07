@@ -13,7 +13,7 @@ The handoff note for the next Claude session. Claude reads it first and rewrites
 > **Do next, in order:**
 > 1. Fill in the [[Fact Sheet]] (mark real rows `verified` or `decided`) and [[Standard Answers]].
 > 2. Run a first sweep: "what got posted this week".
-> 3. Pick 3 roles, prep the forms, stage 2 people per role.
+> 3. Pick 3 roles, prep the forms, stage the best person per role.
 > **Waiting on others:** none.
 > **Decisions only you can make:** none open.
 

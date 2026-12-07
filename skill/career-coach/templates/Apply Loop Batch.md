@@ -8,7 +8,7 @@ tags:
 
 One note per batch (about 5 to 15 roles). The runbook is `references/apply-loop.md` in the skill. Claude fills this in; you click Submit and Send and say what you sent.
 
-**Emails go out:** <send day, 3 days after the later of touch and application>. **Metrics check:** <the Friday after>.
+**Emails go out:** <send day: the date `cc.py loop` gives>. **Metrics check:** <the Friday after>.
 
 ## Roles
 
@@ -27,19 +27,19 @@ Each email gets its own subject, opening and question, and the subjects do not a
 
 Hi Jordan,
 <one short line, in your own words: you sent a note on LinkedIn and applied for the Business Operations Associate role>
-<hook and bridge on one line: one real, dated thing they did, then one Fact Sheet proof that connects to it (none connects: the hook alone)>
+<hook, take and bridge on one line: one real, dated thing they did, Claude's take on what it means (optional), then one Fact Sheet proof that connects to it or to their work (none connects: leave it out)>
 <who and why in half a line: "I'm a State CS and Econ senior looking at ops roles">
 Would you have 10 min to tell me <what the role owns first>?
 
 ## Review (before handing over)
 
-`cc.py check --kind email` on each draft, then `cc.py check --batch` on this batch. Then score each draft as a recipient who gets 20 AI-written messages a day (SKILL.md, "Review before handing over"). Hand over only 8/8. `cc.py check --batch` can read this note directly: it takes each `### N. Name` section as one draft.
+`cc.py check --kind email` on each draft, then `cc.py check --batch` on this batch. Then score each draft as a recipient who gets 20 AI-written messages a day (SKILL.md, "Review before handing over"). A draft passes at 8/8, or 7/8 with the miss named (rows 1, 2, 4 and 7 must pass: a miss there is never a 7/8); at most two rewrites. Hand them over with the take and ask swaps (SKILL.md, "Handing drafts over"). `cc.py check --batch` can read this note directly: it takes each `### N. Name` section as one draft.
 
-| # | Person | Specific | Take is theirs | Proof connects | One ask | Reads like a text | Length | Claims sourced | Who, why, what | Score |
+| # | Person | Specific, good news | Take says something | Proof connects | One ask | Reads like a text | Length | Claims sourced | Who, why, what | Score |
 |---|---|---|---|---|---|---|---|---|---|---|
-| 1 | [[Jordan Sample]] | yes | yes (no take) | yes | yes | yes | yes | yes | yes | 8/8 |
+| 1 | [[Jordan Sample]] | yes | yes | yes | yes | yes | yes | yes | yes | 8/8 |
 
-Batch check: <ok, or what was shared and how it was fixed>.
+Batch check: <ok, or what was shared and how it was fixed>. STYLE lines kept on purpose: <the line, and why>.
 
 ## What changed from the last batch
 - <one line from `cc.py metrics --since <last batch date>`: what got replies, by variant>

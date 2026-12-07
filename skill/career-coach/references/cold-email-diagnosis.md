@@ -18,9 +18,11 @@ the Sent folder yourself instead of asking. Write the findings into a note befor
   not found"` and `from:mailer-daemon`. Any bounce means some addresses were guessed. Treat every
   address on the list without a source as suspect.
 - [ ] **Verified addresses only.** An address counts when it is published (team page, press release, a
-  paper, their own site, a signature in a thread) or the person gave it to the user. A pattern guess like
-  `first.last@company.com` is a guess, even when it looks right. Record each address with its source in
-  `Data/reach.tsv` and run `cc.py reach`.
+  paper, their own site, a signature in a thread) or the person gave it to the user. A pattern like
+  `first.last@company.com` is a guess, even when it looks right. The one exception: a second person at a
+  company where an email to that domain was delivered with no bounce may get the same pattern
+  (`people.md`); a bounce ends it. Record each address with its source in `Data/reach.tsv` and run
+  `cc.py reach`.
 - [ ] **Plain text.** No HTML template, no images, no tracking pixel, no mail-merge tool that adds them.
 - [ ] **No links or attachments in a first email.** No resume PDF, no portfolio link, no link shortener.
   Send the resume when they reply.
@@ -49,22 +51,24 @@ Read 3 of the sent emails as the recipient, who gets about 20 AI-written message
 a phone. Then check each against `writing-rules.md`:
 
 - [ ] **50 to 120 words**, a body of 2 to 4 short lines.
-- [ ] **The first line is their thing (the hook):** one real, dated thing they did, named exactly. Not "My
-  name is", not "I hope this finds you well", not a summary of their own press release.
-- [ ] **No verdict on their company** ("Bold call", "My bet is", "the right call"). A take comes from the
-  user's own experience, or there is none.
+- [ ] **The first line is their thing (the hook):** one real, dated thing they did, named exactly, that
+  they would be glad you noticed. Not "My name is", not "I hope this finds you well", not a summary of
+  their own press release, never their bad news.
+- [ ] **A take only if it says something real:** one short sentence on what their thing means. No verdict
+  ("Bold call", "My bet is", "the right call").
 - [ ] **Written like a text:** short sentences, at most one comma each, normal capitals, no hedges, no
   old template frames.
-- [ ] **One bridge:** one proof from a real Fact Sheet row that connects to the hook, said the way the
-  user would say it out loud. If no proof connects, leave it out. A proof that has nothing to do with the
-  hook reads as a pasted line.
+- [ ] **One bridge:** one proof from a real Fact Sheet row that connects to the hook or to their work, said
+  the way the user would say it out loud. If no proof connects, leave it out. A proof that has nothing to
+  do with them reads as a pasted line.
 - [ ] **Who and why in half a line:** "I'm a State CS and Econ senior looking at ops roles at hardware
   startups." A stranger should know in two lines who this is, why them and what they want.
-- [ ] **One ask, last:** "Would you have 10 min to <tell me X>?", or on a cold email, one question about
-  their thing that can be answered in a sentence. No time or meeting request in that question, nothing about
-  the user's fit, and no job ask before the application phase.
+- [ ] **One ask, last:** "Would you have 10 min to <tell me X>?" (the default), or on a cold email, one
+  question about their thing that can be answered in a sentence. No time or meeting request in that
+  question, nothing about the user's fit, and no job ask.
 - [ ] **Subject:** a short phrase about their thing, and not the same first word on most of the wave.
-- [ ] **Its own angle.** If two emails share an opening, a line or an ask, the whole wave reads as a template.
+- [ ] **Its own angle.** If two emails share an opening, a take or an ask, the whole wave reads as a
+  template. The who and why line, the best proof line and the "I applied" line may repeat.
 
 Run `cc.py check --kind email` on each, `cc.py check --batch` on the wave, then the review in SKILL.md
 ("Review before handing over"). Rewrite the template before sending another email.
@@ -73,16 +77,18 @@ Run `cc.py check --kind email` on each, `cc.py check --batch` on the wave, then 
 
 - [ ] **A weekday, during their working hours**, in their time zone. Not Friday night, not a holiday week.
 - [ ] **Close to the signal:** within days of the posting, raise or launch, not two months later.
-- [ ] **Fits the phase:** before reqs open, ask to learn how they hire. Once a req is open, name it.
+- [ ] **An ask worth answering:** about their work, a call they made or their path, never how the team
+  hires. Name a role only when the user applied to it (`openers.md`).
 
 ## 5. Follow-up
 
-- [ ] **One bump, 3 to 5 business days later**, in the same thread, with one new thing (a new detail, a
-  narrower question). Then stop.
-- [ ] **If they named a date** ("let me check next week"), wait until 2 to 3 business days past it.
+- [ ] **One follow-up per email**, in the same thread, with one new thing (a new detail, a narrower
+  question), on the date `cc.py loop` gives (`rules.md` has the wait). Then stop, or try a second person
+  at the company if a good one is found.
+- [ ] **If they named a date** ("let me check next week"), wait until a little past it (`rules.md`, section 4).
 - [ ] **No "just following up" or "bumping this"**, and never a public comment on their post.
-- [ ] **With LinkedIn in the mix:** a LinkedIn touch on day 0 and the email on day 3, so the email is the
-  second touch (`apply-loop.md`).
+- [ ] **With LinkedIn in the mix:** a LinkedIn note first and the pair's email after it, so the email is
+  the second touch (`apply-loop.md`).
 
 ## 6. Measurement
 
@@ -144,15 +150,15 @@ that connects to it (a tracking tool), then who Alex is and why in half a line, 
 >
 > Hi Jordan,
 >
-> Saw Acme started field tests at the second site in October.
+> Saw Acme started field tests at the second site in october.
 >
 > My ops internship had me build a tracking tool. It ended up with 150 daily users.
 >
-> I'm a State CS and Econ senior looking at ops roles at hardware startups.
+> i'm a State CS and Econ senior looking at ops roles at hardware startups.
 >
 > Would you have 10 min to tell me how your team tracks work across the two sites?
 
-The bump, 4 business days later in the same thread:
+The one follow-up, in the same thread, if there is still no reply by its date:
 
 > Hi Jordan, one more thing I keep wondering about. Who decides what gets tested at the new site first?
 

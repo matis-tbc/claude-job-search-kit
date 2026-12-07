@@ -37,7 +37,7 @@ One note per batch of applications (up to five, filled in tabs at once). Every q
 |---|---|---|
 | <Company> | [[<Hiring manager>]], <title> (hiring manager) | [[<Recruiter or alum>]], <title> |
 
-Touch first, then apply: stage the notes the same day you submit, so the day-3 email can say "I applied and sent you a note on LinkedIn." Claude keeps at most five tabs open and stops before every Send.
+Touch first, then apply: stage the notes the same day you submit, so the follow-up email can say "I applied and sent you a note on LinkedIn." Claude keeps at most five tabs open and stops before every Send.
 
 ## After you submit
-Claude checks your inbox for the ATS confirmation ("Thank you for applying") and runs `cc.py applied`, which sets the follow-up dates. No confirmation after a day or two means it did not go through. The day-3 follow-up email is drafted the same day (see `references/apply-loop.md`).
+Claude checks your inbox for the ATS confirmation ("Thank you for applying") and runs `cc.py applied`, which sets the follow-up dates. No confirmation after a day or two means it did not go through. The follow-up email is drafted the same day (see `references/apply-loop.md`).

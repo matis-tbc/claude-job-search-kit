@@ -184,9 +184,9 @@ clicks Send. One profile at a time, only for people with a person note, a source
    confirms LinkedIn registered it. Stop before Send.
 4. **Note length:** 300 characters with Premium, 200 on a free account (`[linkedin]` in the config;
    `cc.py check --kind note` enforces it). The limit is a ceiling, not a target. The goal is three short
-   parts under 200 characters: their thing (the hook), who the user is and why in half a line, and the ask
-   ("Would you have 10 min to tell me X?", or on a cold note one question about their thing). No bridge
-   in a note (`openers.md`). Free accounts get only a few personalized notes a month.
+   parts: their thing (the hook), who the user is and why in half a line, and the ask ("Would you have 10
+   min to tell me X?", or the question ending if the user swapped it in), plus the take only if it fits. No
+   bridge in a note (`openers.md`). Free accounts get only a few personalized notes a month.
    If the regular invite page will not take a script value, use the `find` tool for the dialog's
    textbox, click that ref and type; the invite modal is often not reachable by `document.querySelector`.
 5. **Messages and InMail:** regular LinkedIn compose resists scripting; **Sales Navigator compose**
@@ -211,7 +211,7 @@ clicks Send. One profile at a time, only for people with a person note, a source
 9. An unsent InMail composer blocks navigation with a "Leave site?" dialog. Force the navigation only
    when the draft text is saved in the person note.
 10. The user says "sent X, Y": run `cc.py mark --person X --outreach sent --channel <note|inmail|open-profile>`
-    for each (`--event note-sent` is the default cadence for a connection request).
+    for each. The loop works out the next date; no `--event` is needed.
 
 ## Claude in Chrome quirks
 

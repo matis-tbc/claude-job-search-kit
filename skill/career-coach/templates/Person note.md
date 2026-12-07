@@ -19,7 +19,7 @@ sent_on:
 ---
 # Jordan Sample
 
-This is the format `cc.py upsert-person` writes. You never need to copy it by hand: Claude writes person notes through the script, which refuses a person with no source URL and any email address without a public source. Everything inside the `cc:career` markers belongs to the script; `outreach`, `last_contact`, `next_touch` and the Notes section belong to you. The Apply Loop fields (`channel`, `sent_on`, `accepted_on`, `email_drafted`, `email_on`, `replied_on`, `replied_via`, `proof`, `tier`, `earlier_rounds`) are written by `cc.py mark` when you say what happened.
+This is the format `cc.py upsert-person` writes. You never need to copy it by hand: Claude writes person notes through the script, which refuses a person with no source URL and any email address without a source (`email_source`). Everything inside the `cc:career` markers belongs to the script; `outreach`, `last_contact`, `next_touch` and the Notes section belong to you. The Apply Loop fields are written by `cc.py mark` when you say what happened: `channel`, `sent_on`, `accepted_on`, `message_on`, `email_drafted`, `email_on`, `email_followup_on`, `replied_on`, `replied_via`, `last_reply_on`, `met_on`, `thanked_on`, `dormant_on`, `closed_on`, `proof`, `tier`, `variant`, `next_touch_by` (who set `next_touch`) and `earlier_rounds`.
 
 ## Career outreach
 <!-- cc:career -->
@@ -33,11 +33,11 @@ Hook: opened a second test site (2026-10-20, https://example.com/news/test-site)
 
 **LinkedIn connection note** (190 chars):
 
-> Hi Jordan, Acme's second test site opened in October, before the plant is done. I'm a State CS and Econ senior looking at ops roles. Would you have 10 min to tell me how your ops team hires?
+> Hi Jordan, Acme's second test site opened in october, before the plant is done. i'm a State CS and Econ senior looking at ops roles. Would you have 10 min to tell me why you opened it first?
 
-**LinkedIn message** (58 words):
+**LinkedIn message** (68 words; Jordan already saw the intro, so it is left out):
 
-> Hi Jordan, saw the second test site is up and running. I made a tracking tool in my ops internship, and 150 people used it daily. I'm a State CS and Econ senior looking at ops roles at hardware startups. Would you have 10 min to tell me how your team keeps track of work across both sites?
+> Hi Jordan, how is the second test site going so far? a second site means every part your crew moves now has two places it could be. At my ops internship parts kept going missing between our two shops, so I made a tracking tool that 150 people used daily. Would you have 10 min to tell me how your team keeps track of work across both sites?
 <!-- /cc:career -->
 
 ## Notes

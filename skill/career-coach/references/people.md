@@ -1,7 +1,7 @@
 # People: who to contact, and proof they exist
 
-Goal per company: **2 or 3 people**, each with a source URL, a one-line reason, and the warm path if
-there is one. Fewer good names beat more weak ones.
+Goal per company: **the best person**, with a source URL, a one-line reason, and the warm path if there
+is one. A second person only when a good one is found: fewer good names beat more weak ones.
 
 ## Who, in priority order
 
@@ -20,6 +20,18 @@ there is one. Fewer good names beat more weak ones.
 
 At most 2 people per company per batch, each with a draft written for them and their own question.
 Never the same text to two people. Before staging, confirm the person still holds the title: people move.
+
+## A second person, then stop
+
+When the first person's follow-up goes unanswered, look for one second person at the company, only if a
+good one is found (someone who owns the work or does it, with a source). They get the same path: note,
+email, one follow-up. After that the company's cold path ends; an application keeps its own follow-up
+(`rules.md`, section 2).
+
+**Their email address.** It may reuse the domain and pattern (`first.last@`, `flast@`) of an email to that
+domain that was delivered with no bounce. Check the mailbox for a bounce first. Record it in the person
+JSON as `email_source: "pattern from <first person>"`. A bounce ends it: drop the address. With no
+delivered email at that domain, the address needs a public source, as always.
 
 **Friends are not leads.** Anyone the user knows personally gets a text in the user's own words, not a
 LinkedIn draft. A 1st-degree connection is usually an acquaintance, so ask which ones are friends before
@@ -60,8 +72,9 @@ A LinkedIn profile URL, a company team page, a press release or article, a confe
 search snippet counts only when it shows the person, the company and the title together. If the title
 came from somewhere weaker, set `verify: true`; the note then says to confirm before sending.
 
-Never allowed: a name from memory with no URL, a **guessed email address**, a person whose LinkedIn
-shows a different current company, anyone under 18.
+Never allowed: a name from memory with no URL, a **guessed email address** (a pattern from a delivered
+email, above, is the one exception), a person whose LinkedIn shows a different current company, anyone
+under 18.
 
 ## LinkedIn connections export
 

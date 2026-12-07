@@ -53,6 +53,10 @@ premium = false                            # true: 300-character connection note
 # as AI). `cc.py check` warns when a new draft reuses one. Lowercase is fine; matching ignores case.
 # Keep the list on one line (the Python 3.9 config reader needs that). One string also works.
 burned_phrases = []
+# How a cold note or cold email ends. "call" (the default): "Would you have 10 min to <tell me X>?". "question":
+# one question about their thing that can be answered in a sentence. Either way the handoff offers the other one
+# to swap in. Warm paths and LinkedIn messages always use the 10 min ask.
+cold_ask = "call"
 
 [warm]
 # Extra folders of people notes, each with the label warm paths show for it.
@@ -77,16 +81,16 @@ name = "Technical go-to-market at AI or SaaS companies"
 weight = 10
 
 # Search phases decide what an opener asks for. The first phase whose `until` is on or after today wins.
-# A role with an open req always gets the application ask, whatever the phase.
+# A role the user applied to (or is applying to now) gets the application ask, whatever the phase.
 [[phases]]
 name = "relationship"
 until = "2026-12-31"
-advice = "Build relationships. Ask for a short call to learn how the team hires and when reqs for an August 2027 start open."
+advice = "Build relationships. Ask for 10 minutes about their work, a call they made or their path; learn on the call when reqs for an August 2027 start open."
 
 [[phases]]
 name = "application"
 until = "2027-03-31"
-advice = "Apply. Name the open req, ask for a referral or a call with the hiring manager, say you start August 2027."
+advice = "Apply. Name the role you applied to, ask for a referral or a call with the hiring manager, say you start August 2027."
 
 [[phases]]
 name = "close"

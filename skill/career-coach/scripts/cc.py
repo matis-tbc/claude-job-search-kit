@@ -8,10 +8,10 @@ Subcommands:
   check           lint a draft: em dashes, length, old template frames, verdicts, weak asks, hedges, stock
                   phrases, long or comma-heavy sentences, and every number against the Fact Sheet; --batch also
                   compares drafts with each other (same opening, same ask, asks or subjects that start alike,
-                  shared phrases)
-  jobs            list open roles for a company from Greenhouse, Lever or Ashby with posted dates
+                  shared phrases). WARN lines must be fixed; STYLE lines are a judgment call
+  jobs            list open roles for a company from Greenhouse, Lever, Ashby or BambooHR with posted dates
   sweep           every board in Data/ats.tsv at once: business roles posted in the last N days
-  questions       the application form questions for one Greenhouse or Lever posting
+  questions       the application form questions for one Greenhouse, Lever, Ashby or BambooHR posting
   warm            find warm paths into a company from the vault, LinkedIn export and sponsor notes
   known           list company notes already in the vault with last update and status
   upsert-company  create or update a company note from JSON (keeps human-owned fields and Notes)
@@ -25,8 +25,8 @@ Subcommands:
   stale           people with outreach sent, no reply and no touch in 21+ days; --apply marks them dormant
   reach           fill email and linkedin_degree on People notes from Data/reach.tsv and Connections.csv
   loop            the Apply Loop: per person, note sent, application, follow-up email, reply and the next step
-  metrics         reply, accept and screen rates by week, channel, person kind, warm path, tier, proof, style
-                  and variant
+  metrics         reply, accept and screen rates by week, channel, person kind, warm path, tier, proof, style,
+                  ask type and variant
   lint            scan skill-written notes for em dashes, missing sources, broken markers and bad enum values
   import-tracker  --dry-run: print the `applied` calls the Application Tracker table implies
   init            write a starter config file (never overwrites one that exists)
@@ -249,39 +249,81 @@ HOME_RE, HOME_NAME, HOME_SHARE = r"(?!x)x", "home region", 0.25
 def profile(key, fallback=""):
     return (CFG or {}).get("profile", {}).get(key) or fallback
 
-COMPANY_STATUSES = ["research", "reach-out", "contacted", "talking", "applied",
+COMPANY_STATUSES = ["research", "reach-out", "contacted", "applied", "talking",
                     "interviewing", "offer", "closed", "parked"]
 OUTREACH_STATUSES = ["not-contacted", "drafted", "sent", "replied", "meeting", "dormant", "closed"]
 HUMAN_COMPANY_KEYS = ["status", "next_action", "next_date", "priority"]
 HUMAN_PERSON_KEYS = ["outreach", "last_contact", "next_touch"]
 
-# One follow-up cadence, read by mark, applied, status and due.
-# event: (days after the event, what to do then)
+# One follow-up cadence (references/rules.md, section 2), read by mark, applied, loop, due, brief and stale.
+# event: (days after the event, what to do then). BUSINESS_DAYS events count weekdays only.
 CADENCE = {
-    "referral-asked": (3, "no answer on the referral: apply anyway"),
     "applied-no-human": (3, "applied with no named human: find and stage one person"),
-    "note-sent": (7, "note not accepted: InMail or Open Profile message, or the sourced follow-up email"),
-    "note-accepted": (1, "send the TLDR message"),
+    "note-sent": (3, "no accept or reply: send the pair's email (a sourced address only); no address: an InMail or "
+                     "Open Profile message"),
+    "note-accepted": (1, "accepted: send the LinkedIn message (the take and the proof); the email waits a week"),
+    "message-sent": (7, "no reply to the message: send the pair's email"),
+    "accepted-emailed": (7, "send the LinkedIn message if there is still no reply"),
     "application": (10, "no response: follow up with the contact, naming the req"),
-    "pending-withdraw": (14, "connection still pending: withdraw it"),
-    "second-touch": (24, "last polite touch, then mark dormant"),
     "interview": (0, "send the thank-you note"),
     "applied-email": (3, "applied and LinkedIn touch sent, no reply: send the follow-up email naming the role"),
-    "email-sent": (7, "no reply to the email: second contact at the company, or a last LinkedIn touch"),
+    "email-sent": (14, "no reply to the email: one follow-up in the same thread, with one new thing"),
+    "email-followup": (7, "no reply after the follow-up: a second person at the company if a good one is found, "
+                          "or let it go"),
     "replied": (7, "they replied: answer right away; if no call is booked by this date, nudge once in the thread"),
+    "nudged": (14, "no answer to your one nudge: set a date or close the thread"),
 }
+BUSINESS_DAYS = {"note-sent", "applied-email"}  # the pair's email: 3 business days after the note
+EVENTS = ["interview"]  # `mark --event`: only the call. Any other reminder is a date the user sets (--next-touch)
+HOLD_QUIET_DAYS = 21  # a colleague's thread with no touch this long no longer holds the others
 
 # The Apply Loop (references/apply-loop.md): optional person fields that make the loop measurable.
 CHANNELS = ["note", "inmail", "open-profile", "email", "text", "intro"]
 REPLY_VIA = ["linkedin", "email", "text", "phone"]
+ROUND_FIELDS = ("sent_on", "accepted_on", "message_on", "email_drafted", "email_on", "email_followup_on", "replied_on",
+                "replied_via", "last_reply_on", "met_on", "thanked_on", "dormant_on", "closed_on", "variant")
 LOOP_KEYS = ["channel", "sent_on", "accepted_on", "email_drafted", "email_on", "replied_on", "replied_via",
              "proof", "tier", "variant", "earlier_rounds"]
 
 
+def in_year_end(d):
+    return (d.month == 12 and d.day >= 24) or (d.month == 1 and d.day == 1)
+
+
+def send_day(d):
+    """d, moved to the next weekday when it falls on a weekend or from Dec 24 to Jan 1 (people are away, and a
+    follow-up that lands then gets lost: rules.md, "Dates")."""
+    while True:
+        if in_year_end(d):
+            d = dt.date(d.year + (1 if d.month == 12 else 0), 1, 2)
+        elif d.weekday() >= 5:
+            d += dt.timedelta(days=1)
+        else:
+            return d
+
+
+def add_business_days(d, n):
+    while n > 0:
+        d += dt.timedelta(days=1)
+        if d.weekday() < 5:
+            n -= 1
+    return d
+
+
 def cadence_date(event, day):
-    """ISO date when the next step after `event` on `day` (date or YYYY-MM-DD) is due."""
+    """ISO date when the next step after `event` on `day` (date or YYYY-MM-DD) is due: calendar days (business
+    days for the pair's email), moved off weekends and Dec 24 to Jan 1. The same-day thank-you never moves."""
     d = day if isinstance(day, dt.date) else dt.date.fromisoformat(str(day))
-    return (d + dt.timedelta(days=CADENCE[event][0])).isoformat()
+    n = CADENCE[event][0]
+    if event == "interview":
+        return (d + dt.timedelta(days=n)).isoformat()
+    out = add_business_days(d, n) if event in BUSINESS_DAYS else d + dt.timedelta(days=n)
+    return send_day(out).isoformat()
+
+
+def due_after(day, event):
+    """cadence_date as a date: the one rule `mark` and `loop` both use, so they never disagree."""
+    return dt.date.fromisoformat(cadence_date(event, day))
 
 EM_DASH_RE = re.compile("[\u2014\u2015]|\\s\u2013\\s")
 
@@ -318,11 +360,11 @@ def vp(root, key):
 
 
 DEFAULT_PHASE_ADVICE = {
-    "relationship": "Build relationships. Ask for a short call to learn how the team hires for this kind of role "
-                    "and when reqs for your start date open. If a matching req is already open, use the "
-                    "application ask for that role instead.",
-    "application": "The application window. Name the specific open req, ask for a referral or a conversation "
-                   "with the hiring manager, and say when you can start.",
+    "relationship": "Build relationships. Ask for 10 minutes about their work, a call they made or their path; "
+                    "learn on the call when reqs for your start date open. A role you applied to gets the "
+                    "application ask instead.",
+    "application": "The application window. For a role you applied to, name the req, ask for a referral or a "
+                   "conversation with the hiring manager, and say when you can start.",
     "close": "Closing offers. Outreach is follow-up, thank-yous and negotiation, not new prospecting.",
 }
 
@@ -644,6 +686,17 @@ def norm_company(name):
     return " ".join(toks)
 
 
+DESCRIPTORS = {"technologies", "technology", "industries", "labs", "systems", "group", "holdings"}
+
+
+def descriptors_clash(a, b):
+    """True when both names carry a descriptive suffix and they differ: 'Nova Labs' and 'Nova Systems' are two
+    companies, while 'Acme' and 'Acme Labs', or 'Acme Inc' and 'Acme', are one."""
+    da, db = ({t for t in re.sub(r"[^\w ]+|_", " ", fold_accents(company_name(x))).split() if t in DESCRIPTORS}
+              for x in (a, b))
+    return bool(da and db and da != db)
+
+
 def company_matches(target, candidate):
     a, b = norm_company(target), norm_company(candidate)
     if not a or not b:
@@ -717,7 +770,58 @@ def read_fact_sheet(root):
     return rows
 
 
-NUM_RE = re.compile(r"(€|\$)?(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s?(k|K|m|M|B|%|x|st|nd|rd|th|\+)?(?![A-Za-z0-9])")
+NUM_RE = re.compile(r"(€|\$)?(?<![A-Za-z0-9.])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s?(k|K|m|M|B|%|x|st|nd|rd|th|\+)?(?![A-Za-z0-9])")
+
+
+def date_at(full, m):
+    """True when the number m in outreach is part of a date: a day after a month word that is not followed by a
+    count noun ("Nov 18th", not "March 25 people"), or either half of a month/day with a date word before it or a
+    time after it ("on 12/8", "Tue 12/8", "12/8 at 11", "the 12/8 demo"; never "9/10 sponsors" or "the 9/10
+    sponsors"), or a time ("at 11", "11:30 am";
+    never "at 11 schools")."""
+    disp = m.group(0).strip()
+    day_like = re.fullmatch(r"\d{1,2}(?:st|nd|rd|th)?", disp) and int(re.match(r"\d+", disp).group(0)) <= 31
+    if day_like and MONTH_BEFORE_RE.search(full[max(0, m.start() - 12):m.start()]) and \
+            not COUNT_NOUN_RE.match(full, m.end()):
+        return True
+    after_month = day_like and MONTH_AFTER_RE.match(full, m.end())
+    if after_month and not re.fullmatch(r"(?:st|nd|rd|th)?[ \t]+may", after_month.group(0)):
+        return True  # day first: "the 3 Dec launch", "18 November"; never "our 12 may look small"
+    if any(d.start() <= m.start() and m.end() <= d.end() for d in SLASH_FULL_DATE_RE.finditer(full)):
+        return True  # "12/3/2026", "12/3/26"
+    before, after = full[max(0, m.start() - 12):m.start()], full[m.end():]
+    if re.fullmatch(r"\d{1,2}", disp) and int(disp) <= 12 and not COUNT_NOUN_RE.match(full, m.end()) and (
+            (re.search(r"\b(?:at|around)\s*$|@\s*$", before) and not NOT_TIME_TAIL_RE.match(after))
+            or re.match(r"(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)(?!\w)", after, re.I)):
+        return True  # a time: "at 11", "at 11:30", "at 11 MT", "11:30 am"; never "at 12 million" or "at 3 of"
+    if re.fullmatch(r"\d{2}", disp) and re.search(r"(?<!\d)\d{1,2}:$", before):
+        return True  # the minutes of "11:30"
+    for d in SLASH_DATE_RE.finditer(full[max(0, m.start() - 3):m.end() + 3]):
+        a, b = d.start() + max(0, m.start() - 3), d.end() + max(0, m.start() - 3)
+        if a <= m.start() and m.end() <= b:
+            lead = full[max(0, a - 12):a]
+            if DATE_LEAD_RE.search(lead) or DATE_TAIL_RE.match(full, b):
+                return True
+            # "the 12/8 demo" is a date; "the 9/10 sponsors" and "the 4/5 of us" are counts
+            return bool(DATE_DET_RE.search(lead) and re.match(r"\s+[a-z]", full[b:], re.I)
+                        and not COUNT_NOUN_RE.match(full, b) and not re.match(r"\s+of\b", full[b:], re.I))
+    return False
+
+
+def exact_date(text):
+    """The first exact date in outreach ("Nov 18", "nov 18th", "18 Nov", "on 12/8", "the 12/8 demo"), or None.
+    A count is not a date ("March 25 people", "9/10 sponsors")."""
+    for m in EXACT_DATE_RE.finditer(text):
+        if not COUNT_NOUN_RE.match(text, m.end()):
+            return m.group(0)
+    full = SLASH_FULL_DATE_RE.search(text)
+    if full:
+        return full.group(0)
+    for m in SLASH_DATE_RE.finditer(text):
+        n = NUM_RE.match(text, m.start())
+        if n and date_at(text, n):
+            return m.group(0)
+    return None
 
 
 def number_keys(text):
@@ -731,7 +835,10 @@ def number_keys(text):
             continue
         mult = {"k": 1e3, "K": 1e3, "m": 1e6, "M": 1e6, "B": 1e9}.get(suf, 1)
         val *= mult
-        key = str(int(val)) if val == int(val) else str(val)
+        if val != val or val in (float("inf"), float("-inf")):
+            key = num.replace(",", "")  # too big for a float: compare the digits as written
+        else:
+            key = str(int(val)) if val == int(val) else str(val)
         if suf in ("%", "x"):
             key += suf
         out.append((m.group(0).strip(), key))
@@ -800,15 +907,15 @@ SLOP = [("hope this finds you well", r"hope this (?:message |email |note )?finds
         ("passionate", r"passionate\w*"), ("delve", r"delv(?:e|es|ed|ing)"), ("game-changer", r"game[- ]chang\w*"),
         ("synergy", r"synerg\w*"), ("pick your brain", r"pick your brain"), ("came across", r"came across"),
         ("thrilled", r"thrilled"), ("leverage my", r"leverag\w* my"), ("esteemed", r"esteemed"),
-        ("I am writing to", r"i am writing to"), ("touch base", r"touch(?:ing)? base"),
+        ("touch base", r"touch(?:ing)? base"),
         ("circle back", r"circl\w* back"), ("fast-paced environment", r"fast[- ]paced environment"),
         ("rockstar", r"rock ?stars?"), ("ninja", r"ninjas?"), ("excited to connect", r"excited to connect"),
         ("just following up", r"just following up"), ("just checking in", r"just checking in"),
         ("bumping this", r"bumping this"), ("my name is", r"my name is"), ("spearheaded", r"spearhead\w*"),
         ("I am confident", r"i(?: am|'m) confident"), ("valuable addition", r"valuable addition"),
         ("business acumen", r"business acumen"), ("caught my eye", r"caught my eye"),
-        ("resonated with", r"resonat(?:e|ed|es|ing) with"), ("congrats on the", r"congrats on the"),
-        ("congratulations on", r"congratulations on"), ("I'd love to learn more", r"i(?:'d| would) love to learn more"),
+        ("resonated with", r"resonat(?:e|ed|es|ing) with"),
+        ("I'd love to learn more", r"i(?:'d| would) love to learn more"),
         ("great news on", r"great news on"), ("love the momentum", r"love the momentum")]
 HEDGES = ["i'd guess", "i would guess", "seems like", "looks like", "reads like", "i'm not sure but", "i think",
           "must be", "i was wondering if", "just wanted to", "sorry to bother"]
@@ -835,13 +942,78 @@ TIME_ONLY_RE = re.compile(TIME_WORD + r"(?:\s+(?:this|next)\s+week|\s+sometime|\
 TIME_TO_MEET_RE = re.compile(TIME_WORD + r"[^.?!\n]{0,20}?\bto (chat|talk(?! (?:me )?through)|connect|meet|catch up)\b")
 DO_YOU_HAVE_TIME_RE = re.compile(r"^do you have time\b|\bdo you have time to (?:chat|talk|meet|connect)\b")
 JOB_ASKS = ["are you hiring"]
-NOTE_AIM = 200           # a connection note aims under 200 characters even with Premium (openers.md)
+# An ask about hiring or staffing ("how your team hires", "how you plan to staff it") is dull to answer and reads as a
+# job ask in disguise. STYLE: fine for a recruiter, otherwise ask about their work, a call they made or their path.
+MONTHS = (r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|"
+          r"Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?")  # whole month words: never "decreased" or "marketing"
+MONTH_BEFORE_RE = re.compile(r"\b" + MONTHS + r"\s*$", re.I)
+EXACT_DATE_RE = re.compile(r"\b" + MONTHS + r" \d{1,2}(?:st|nd|rd|th)?\b|\b\d{1,2}(?:st|nd|rd|th)? " + MONTHS + r"(?![a-z])",
+                           re.I)  # "Nov 18", "nov 18th", "18 Nov": reads scraped in outreach
+AVAILABILITY_RE = re.compile(r"\s*(?:-|\s)?(?:days?|hours?)\s+(?:a|per|each)\s+week\b|\s*(?:-|\s)?weeks?['\u2019]?\s+notice\b|"
+                             r"-day (?:work)?week\b", re.I)
+# A number counts as a date in outreach only when it reads as one: "Nov 18", "Tue 12/8", "on 12/8", "12/8 at 11".
+# "9/10 sponsors renewed" and "since March 25 people joined" are counts, and get checked like any number.
+SLASH_DATE_RE = re.compile(r"(?<![\d/.])(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])(?![\d/])")
+SLASH_FULL_DATE_RE = re.compile(r"(?<![\d/.])(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])/(?:\d{4}|\d{2})(?![\d/])")
+MONTH_AFTER_RE = re.compile(r"(?:st|nd|rd|th)?[ \t]+" + MONTHS + r"(?![a-z])", re.I)  # "3 Dec", "18th November"
+# what follows "at N" when N is a time: "at 11", "at 11.", "at 11:30", "at 11 MT", "at 2 or 3", "at 11 tomorrow";
+# never "at 12 million", "at 2 national events" or "at 3 of your competitors"
+NOT_TIME_TAIL_RE = re.compile(r"\s*(?:%|percent\b|(?:million|billion|thousand|hundred|[kmbx])\b|of\b|"
+                              r"[a-z]+\s+(?!(?:works|sounds|suits|fits|is|was|has|does|makes|gives)\b)"
+                              r"(?:people|folks|staff|[a-z]{3,}s)\b)", re.I)
+DATE_LEAD_RE = re.compile(r"\b(?:on|by|before|after|until|till|from|through|thru|to|or|between|due|free|see you|"
+                          r"mon|tues?|wed|thu(?:rs?)?|fri|sat|sun|(?:mon|tues|wednes|thurs|fri|satur|sun)day)"
+                          r"\.?,?\s*$", re.I)
+DATE_TAIL_RE = re.compile(r"\s*(?:at\b|@|or\b|to\b|[-\u2013]\s*\d|\d{1,2}(?::\d{2})?\s*(?:am|pm)\b)", re.I)
+DATE_DET_RE = re.compile(r"\b(?:the|your|our|their|this|that|next|last)\s*$", re.I)  # "the 12/8 demo"
+COUNT_NOUN_RE = re.compile(r"\s+(?!(?:works|sounds|suits|fits|is|was|has|does|makes|gives)\b)"
+                           r"(?:people|folks|staff|[a-z]{3,}s)\b", re.I)
+HIRING_ASK_RE = re.compile(r"\b(?:hire|hires|hired|hiring|staff|staffs|staffed|staffing|recruit\w*)\b")
 SUBJECT_ABOUT_ME = ["seeking", "opportunit", "introduction", "inquiry", "resume", "from a "]
 LIMITS = {"note": ("chars", 200), "message": ("words", 120), "email": ("words", 160), "answer": ("words", 300)}
 SOFT_WORDS = {"message": (100, "60 to 100 words"), "email": (120, "50 to 120 words, 2 to 4 short lines")}
 OUTREACH_KINDS = ("note", "message", "email")
+# Human touches (writing-rules.md, "Human touches"): outreach reads as AI when every line is perfect, so compounds
+# go without hyphens (the second use of the same compound may keep it), month names are lowercase, and exactly one
+# unimportant sentence starts lowercase. All STYLE: a thank-you or a scheduling reply keeps its capitals.
+HYPHEN_WORD_RE = re.compile(r"(?<![\w@/.-])([A-Za-z]{2,})((?:-[A-Za-z]{2,})+)(?![\w@/-])")
+URL_OR_EMAIL_RE = re.compile(r"https?://\S+|\bwww\.\S+|\S+@\S+|\b[\w-]+\.(?:com|io|ai|co|org|net|dev|app|us|edu)\b")
+CLOSE_UP_PREFIXES = {"co", "re", "pre", "non", "ex", "anti", "multi", "semi", "sub", "un", "mid", "self"}
+CAP_MONTH_RE = re.compile(r"\b(January|February|March|April|June|July|August|September|October|November|December|"
+                          r"Jan|Feb|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\b\.?")
+CAP_MAY_RE = re.compile(r"(?:\b(?:in|since|by|until|till|this|last|next|early|mid|late|of|from|through)\s+)May\b|"
+                        r"\bMay\b(?=\s+(?:\d|19\d\d|20\d\d))")
+FUNDING_RE = re.compile(r"\bseries [a-f]\b|\bseed round\b|\bpre-?seed\b|\bfunding round\b|\braised \$|"
+                        r"\$\d[\d.,]*\s*(?:[kmb]|million|billion)\b[^.?!\n]{0,15}\b(?:round|raise|funding)\b|"
+                        r"\b(?:the|your|their|its|new) (?:new )?(?:round|raise|funding)\b|"
+                        r"\braised (?:a |an |its |their )?(?:new |fresh )?(?:\$|\d|series|seed|round)|"
+                        r"\b(?:closed|announced|secured|landed) (?:a|an|its|their) "
+                        r"(?:\$|series|seed|round|raise)", re.I)
 MAX_COMMAS = 2           # a sentence with more commas than this reads as written, not typed
 MAX_SENTENCE_WORDS = 27  # and so does a sentence longer than this
+# Two tiers (SKILL.md, "Review before handing over"). A STYLE line is Claude's call: fix it, or keep it and say why
+# in one line of the handoff. Every other warning prints as WARN and is a must-fix rewrite. "ok" means no ERROR
+# and no WARN; STYLE lines may sit above it.
+class Style(str):
+    """A STYLE warning: the tier is set where the warning is made, never read back from its wording."""
+
+
+def is_style(msg):
+    return isinstance(msg, Style)
+
+
+def must_fix(warns):
+    return [w for w in warns if not is_style(w)]
+
+
+def print_findings(errors, warns, ok_line="ok"):
+    """ERROR lines, then WARN (must fix) and STYLE (Claude's call) lines, then ok_line when nothing must be fixed."""
+    for e in errors:
+        print(f"ERROR {e}")
+    for w in warns:
+        print(f"{'STYLE' if is_style(w) else 'WARN '} {w}")
+    if not errors and not must_fix(warns) and ok_line:
+        print(ok_line)
 SENT_SPLIT_RE = re.compile(r"(?<=[.?!])\s+|\n+")
 WORD_RE = re.compile(r"\b\w[\w'’-]*\b")
 GREETING_RE = re.compile(r"^\s*(?:hi|hey|hello|dear|good (?:morning|afternoon|evening))\b"
@@ -853,14 +1025,32 @@ LINK_RE = re.compile(r"https?://|\bwww\.|linkedin\.com/", re.I)
 ATTACH_RE = re.compile(r"\battach\w*|\benclos(?:ed|ing)\b", re.I)
 LINE_BREAK_RE = re.compile("[\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]")  # what str.splitlines splits on
 MIN_RE = re.compile(r"\s*-?\s*(?:min|mins|minute|minutes)\b", re.I)
+ASK_SPAN_RE = re.compile(r"\s*-?\s*(?:days?|weeks?|months?)\b", re.I)  # "in its first 90 days?" inside the ask
+SPAN_LEAD_RE = re.compile(r"\b(?:first|next|last|past|in|within)\s*$", re.I)
+NOT_ASK_TIME_RE = re.compile(r"\b(?:to|from|by|under|over|than)\s*$", re.I)  # "from 45 to 20 minutes" is a claim
 ASSIGNMENT_RE = re.compile(r"\b(?:suggested|recommended) (?:that )?i\b|\btold me to (?:reach out|contact|talk|email)|"
                            r"\breferred me to you\b", re.I)
+
+
+def ask_time(full, m):
+    """True when the number m in an ask is the ask's own time ("10 min", "15 minutes") or a span after first, next,
+    last or past ("first 90 days"). "From 10 days to 4 days" and "from 45 to 20 minutes" are claims."""
+    before, after = full[max(0, m.start() - 20):m.start()], full[m.end():]
+    if re.match(r"\s*(?:to|or)\s*\d{1,2}" + MIN_RE.pattern, after, re.I):
+        return not NOT_ASK_TIME_RE.search(before)  # the first half of "10 to 15 min"
+    if MIN_RE.match(after):
+        return not NOT_ASK_TIME_RE.search(before) or bool(re.search(r"\d\s*(?:to|or)\s*$", before)
+                                                          and not re.search(r"\bfrom\s+\d+\s*(?:to|or)\s*$", before))
+    return bool(ASK_SPAN_RE.match(after) and SPAN_LEAD_RE.search(before))
 
 
 def note_limit():
     """LinkedIn connection-note limit: 200 characters on a free account, 300 with Premium ([linkedin] in config)."""
     li = (CFG or {}).get("linkedin") or {}
     return int(li.get("note_limit") or (300 if li.get("premium") else 200))
+
+
+COLD_ASKS = ("call", "question")
 
 
 def burned_phrases():
@@ -896,13 +1086,91 @@ def has(low, phrase):
 
 def is_hedge(low, phrase):
     """A hedge phrase used as a hedge: 'it looks like the plant is late' is one, 'what a normal week looks
-    like' is not (what or how within 4 words before it)."""
+    like?' is not, nor 'what a normal week on the backend team looks like?' (what or how within 8 words before it,
+    in a sentence that ends on a question mark)."""
     for m in re.finditer(r"(?<![\w'])" + re.escape(phrase) + r"(?![\w'])", low):
-        if phrase == "looks like" and re.search(r"\b(?:what|how)\b(?:[^\w.?!\n]+[\w']+){0,4}[^\w.?!\n]*$",
-                                                 low[:m.start()]):
+        if phrase == "looks like" and re.search(r"\b(?:what|how)\b(?:[^\w'.?!\n]+[\w']+){0,8}[^\w'.?!\n]*$",
+                                                 low[max(0, m.start() - 200):m.start()]) \
+                and re.match(r"[^.?!\n]*\?", low[m.end():m.end() + 400]):
             continue
         return True
     return False
+
+
+def real_sentences(text):
+    """The sentences of a draft body that start a sentence: the text after a same-line greeting ("Hi Mira, saw
+    ...") continues the greeting and is left out, and so is a sign-off name on its own line."""
+    body = text.strip()
+    g = GREETING_RE.match(body)
+    rest = body[g.end():] if g else body
+    sents = []
+    for x in sentences(rest):
+        if sents and re.search(r"(?:\b[A-Za-z]|\bvs|\be\.g|\bi\.e|\betc)\.$", sents[-1]):
+            sents[-1] += " " + x  # "the first U.S. plant", "vs. last year", "11 a.m. works"
+        else:
+            sents.append(x)
+    if g and sents and "\n" not in body[:g.end()]:
+        sents = sents[1:]  # "Hi Mira, saw ..." : the first clause is part of the greeting line (and is the hook)
+    for i in range(len(sents) - 1, max(-1, len(sents) - 3), -1):
+        if re.fullmatch(r"(?:thanks|thank you|best|cheers|regards|best regards|talk soon|all the best)[,.!]?", sents[i],
+                        re.I):
+            sents = sents[:i]  # a sign-off ("Thanks,\nKai") is not a sentence
+            break
+    return [x for x in sents if re.search(r"[A-Za-z]", x)]
+
+
+def hook_on_greeting_line(text):
+    """True when the hook rides on the greeting line ("Hi Mira, saw ..."), so it is not among real_sentences."""
+    body = text.strip()
+    g = GREETING_RE.match(body)
+    return bool(g and "\n" not in body[:g.end()] and sentences(body[g.end():]))
+
+
+def human_touch_warnings(text, subject=""):
+    """STYLE lines for the human touches: hyphenated compounds on first use, capitalized months, and exactly one
+    sentence starting lowercase (never the hook or the ask)."""
+    warns = []
+    full = URL_OR_EMAIL_RE.sub(" ", f"{subject}\n{text}" if subject else text)
+    seen = set()
+    for m in HYPHEN_WORD_RE.finditer(full):
+        parts = [m.group(1)] + m.group(2).split("-")[1:]
+        if any(x[:1].isupper() for x in parts[1:]):
+            continue  # a name: Mercedes-Benz, Coca-Cola, Wi-Fi
+        key = " ".join(x.lower() for x in parts)
+        if key in seen:
+            continue
+        seen.add(key)
+        plain = re.compile(r"\b" + r"\s*".join(re.escape(x) for x in parts) + r"\b", re.I)
+        if not any(p.start() < m.start() for p in plain.finditer(full)):
+            fix = ("".join(parts) if parts[0].lower() in CLOSE_UP_PREFIXES and len(parts) == 2 else " ".join(parts))
+            warns.append(Style(f"hyphen in '{m.group(0)}'. Write '{fix}' the first time it shows up (a compound used "
+                               "twice keeps the hyphen on its second use only)."))
+    g = GREETING_RE.match(text.strip())
+    greet_end = (len(subject) + 1 if subject else 0) + (g.end() if g else 0) + (len(text) - len(text.lstrip()))
+    months = [m.group(1) for m in CAP_MONTH_RE.finditer(full)
+              if m.start() >= greet_end and not re.search(r"(?:^|[.?!\n]\s*|^\s*)$", full[:m.start()])
+              and not re.match(r"\.?\s+[A-Z][a-z]", full[m.end():])] + \
+             ["May" for m in CAP_MAY_RE.finditer(full) if m.start() >= greet_end]
+    if months:
+        warns.append(Style(f"capitalized month ('{months[0]}'). Write month names in lowercase ('in "
+                           f"{months[0].lower()}'): a small human touch."))
+    sents = real_sentences(text)
+    if not sents or not re.search(r"[A-Z]", text):
+        return warns  # all lowercase has its own line
+    lower = [i for i, x in enumerate(sents) if re.match(r"[\"'(\[*_]*[a-z]", x)]
+    hook = None if hook_on_greeting_line(text) else 0
+    ask = len(sents) - 1
+    others = [i for i in range(len(sents)) if i not in (hook, ask)]
+    if not lower:
+        if others:
+            warns.append(Style("no sentence starts lowercase. Start one unimportant sentence (usually the who and "
+                               "why line) with a lowercase letter: 'i'm a ...'."))
+    elif len(lower) > 1:
+        warns.append(Style(f"{len(lower)} sentences start lowercase. Keep it to one, the least important."))
+    elif lower[0] in (hook, ask) and others:
+        warns.append(Style("the lowercase sentence is the " + ("hook" if lower[0] == hook else "ask") + ". Move "
+                           "it to a less important line, usually the who and why."))
+    return warns
 
 
 def voice_warnings(text, subject="", kind="message"):
@@ -918,7 +1186,8 @@ def voice_warnings(text, subject="", kind="message"):
     low_subject = subject.lower().replace("’", "'")
     for p in VERDICTS:
         if has(low, p) or has(low_subject, p):
-            warns.append(f"verdict on their company '{p}'. Cut it: a take comes from the user, or there is none.")
+            warns.append(f"verdict on their company '{p}'. Cut it: a take says what their thing means, not whether "
+                         "it is good.")
     for p in OLD_ASKS:
         if has(low, p):
             warns.append(f"weak ask '{p}'. Use one clean sentence: {ASK_HINT}.")
@@ -931,6 +1200,16 @@ def voice_warnings(text, subject="", kind="message"):
         warns.append(f"weak ask '... to {m.group(1)}'. Say what for: {ASK_HINT}.")
     elif TIME_ONLY_RE.search(last):
         warns.append(f"the ask stops at the time. Say what for: {ASK_HINT}.")
+    if re.search(r"\bi(?:'m| am) (?:writing (?:because|about|to|with|in|as)|reaching out)\b", low):
+        warns.append(Style("form-letter opener 'I'm writing because' or 'I'm reaching out'. Say the reason plainly, or open "
+                     "on their thing."))
+    date = exact_date(text)
+    if date:
+        warns.append(Style(f"exact date ('{date}'). Say 'last month' or leave it out: an exact date reads scraped. "
+                           "The date stays in the person note."))
+    if last.endswith("?") and HIRING_ASK_RE.search(last) and not re.search(r"\brefer", last):
+        warns.append(Style("ask about hiring or staffing. Ask about something they would enjoy answering: what they "
+                           "are building, a call they made, their path (fine for a recruiter)."))
     for p in JOB_ASKS:
         if has(low, p):
             warns.append(f"job ask '{p}'. " + ("No job ask in a cold note or email: ask about their thing instead."
@@ -940,27 +1219,33 @@ def voice_warnings(text, subject="", kind="message"):
     sents = sentences(text)
     for s in sents:
         if s.count(",") > MAX_COMMAS:
-            warns.append(f"{s.count(',')} commas in one sentence ('{s[:40]}...'). One comma per sentence at most.")
+            warns.append(Style(f"{s.count(',')} commas in one sentence ('{s[:40]}...'). One comma per sentence at most."))
         n = len(WORD_RE.findall(s))
         if n > MAX_SENTENCE_WORDS:
-            warns.append(f"a {n}-word sentence ('{s[:40]}...'). Split it: short sentences read as a person.")
+            warns.append(Style(f"a {n}-word sentence ('{s[:40]}...'). Split it: short sentences read as a person."))
     if re.search(r"[A-Za-z]\s?:[ \t]+\S", text):
-        warns.append("colon setup ('X: Y'). Say it as two plain sentences.")
+        warns.append(Style("colon setup ('X: Y'). Say it as two plain sentences."))
     if re.search(r"[a-z]", text) and not re.search(r"[A-Z]", text):
-        warns.append("all lowercase. Use normal capitals: casual, not careless.")
+        warns.append(Style("all lowercase. Use normal capitals: casual, not careless."))
+    warns += human_touch_warnings(text, subject)
     opening = (sentences(GREETING_RE.sub("", text, count=1)) or [""])[0]
+    if FUNDING_RE.search(opening):
+        warns.append(Style("opens on their funding round, a fact they already know. The round is the reason to "
+                           "write; open on what you noticed or wondered about what it pays for."))
     if ASSIGNMENT_RE.search(opening):
         warns.append("opens with who sent you. Lead with your own reason; credit a referrer briefly, later.")
     if NO_NAME_RE.search(text):
         warns.append("no-name greeting. Use their first name: 'Hi Jordan,'.")
     if kind in ("note", "email"):
         if LINK_RE.search(text):
-            warns.append("link in a first email or note. Leave links out until they reply.")
+            warns.append("link in a first email or note. Leave links out until they reply (fine in a reply or a "
+                         "thank-you).")
         if ATTACH_RE.search(text):
             warns.append("attachment mention. Leave the resume out of a first email; send it when they reply.")
     if subject:
         if len(WORD_RE.findall(subject)) > 8:
-            warns.append(f"subject is {len(WORD_RE.findall(subject))} words. Use a short phrase about their thing.")
+            warns.append(Style(f"subject is {len(WORD_RE.findall(subject))} words. Use a short phrase about their "
+                               "thing."))
         hit = next((w for w in SUBJECT_ABOUT_ME if w in subject.lower()), None)
         if hit:
             warns.append(f"subject is about you ('{hit.strip()}'). Make it a short phrase about their thing.")
@@ -985,11 +1270,8 @@ def lint_text(text, kind, rows, allow=(), strict=False):
     size = len(body) if unit == "chars" else len(WORD_RE.findall(body))
     if size > limit:
         errors.append(f"{kind} is {size} {unit}; limit is {limit}.")
-    elif kind == "note" and size > NOTE_AIM:
-        warns.append(f"note is {size} chars; aim for under {NOTE_AIM} (hook, who and why, ask). The limit is a "
-                     "ceiling, not a target.")
     elif kind in SOFT_WORDS and size > SOFT_WORDS[kind][0]:
-        warns.append(f"{kind} is {size} words; aim for {SOFT_WORDS[kind][1]}. Limits are ceilings, not targets.")
+        warns.append(Style(f"{kind} is {size} words; aim for {SOFT_WORDS[kind][1]}. Limits are ceilings, not targets."))
     if outreach and not body.rstrip().endswith("?"):
         warns.append(f"does not end on a question. End with one ask: {ASK_HINT}.")
     low = full.lower().replace("’", "'")
@@ -1007,6 +1289,15 @@ def lint_text(text, kind, rows, allow=(), strict=False):
         bare = key.rstrip("%x")
         if key in allow_keys:
             continue
+        if bare.isdigit() and 1990 <= int(bare) <= 2035:
+            continue  # years
+        if outreach and date_at(full, m):
+            continue  # a date in outreach ("Nov 18th", "Tue 12/8"), not a claim; strict answers check every number
+        if outreach:
+            if sentence_at(full, m.start()).rstrip().endswith("?") and ask_time(full, m):
+                continue  # the ask's "10 min" or "first 90 days"; "cut it from 45 to 20 minutes." gets checked
+        elif AVAILABILITY_RE.match(full[m.end():]):
+            continue  # answers: "3 days a week", "2 weeks' notice", "a 4-day week" are availability, not claims
         ctx = full[max(0, m.start() - 45): m.end() + 45].lower()
         hit = next((label for keys, kws, label in blocked
                     if key in keys and any(re.search(rf"\b{re.escape(w)}", ctx) for w in kws)), None)
@@ -1020,15 +1311,9 @@ def lint_text(text, kind, rows, allow=(), strict=False):
         if only_blocked:
             errors.append(f"'{disp}' only appears in a {only_blocked} row on the Fact Sheet. Drop it.")
             continue
-        if bare.isdigit() and 1990 <= int(bare) <= 2035:
-            continue  # years
-        if outreach:
-            if MIN_RE.match(full[m.end():]) and sentence_at(full, m.start()).rstrip().endswith("?"):
-                continue  # the ask's own "10 min"; "cut it from 45 to 20 minutes." is a claim and gets checked
-        elif re.match(r"\s*(-|\s)?(min|minute|minutes|hour|hours|day|days|week|weeks)\b", full[m.end():], re.I):
-            continue  # answers: "3 days a week", "2 weeks' notice" are availability, not claims
         msg = (f"'{disp}' is not on the Fact Sheet. Fine only if it is a sourced fact about the "
-               f"company (pass --allow '{disp}'); otherwise remove it.")
+               f"company, or comes from a line the user wrote themselves (pass --allow '{disp}'); otherwise "
+               "remove it.")
         (errors if strict else warns).append(msg)
     for label, pat in SLOP:
         if re.search(r"(?<![\w'])" + pat + r"(?![\w'])", low):
@@ -1043,7 +1328,17 @@ def lint_text(text, kind, rows, allow=(), strict=False):
 BATCH_MARK_RE = re.compile(r"^={3,}[ \t]*(.*?)[ \t=]*$")
 OPEN_WORDS = 3     # drafts whose first sentence starts with the same 3 words share an opening move
 PHRASE_WORDS = 5   # a 5-word run that appears in two drafts is a shared skeleton line
-ASK_WORDS = 4      # most asks starting with the same 4 words (after "would you have ... to") is a template
+ASK_WORDS = 4      # most asks starting with the same 4 words (after "would you have ... to tell me") is a template
+BATCH_MIN = 4      # the "most of the batch" checks (asks or subjects that start alike) need at least this many drafts
+SUBJECT_FILLER = {"the", "your", "a", "an", "our", "my"}  # a subject's first real word is compared, not these
+# Lines a batch may repeat word for word (writing-rules.md, "Each message has its own angle"): one self-intro, one
+# "I applied" line and one first-person proof sentence per draft. Each recipient sees only their own message.
+FIRST_PERSON_RE = re.compile(r"(?<![\w'])(?:i|i'm|i've|i'd|we|my|our)(?![\w'])")
+APPLIED_RE = re.compile(r"\bapplied\b|\bmy application\b|\b(?:sent|left|wrote|messaged) you\b|\bmy (?:note|message) "
+                        r"on linkedin\b")  # the "I applied" or "I sent you a note on LinkedIn" line
+CLAIM_VERB_RE = re.compile(r"\b(?:closed|built|ran|led|managed|grew|started|launched|sold|raised|worked|won|cut|"
+                           r"shipped|wrote|created|founded|co-founded|taught|moved|brought|tracked|designed|organized|"
+                           r"broke|fixed|saved|handled|owned|debugged|migrated|locked|lost)\b")
 # The half-line who and why ("I'm a State CS senior graduating in May, looking at ops roles"). It is meant to read
 # alike across a batch, so the shared-phrase check leaves out one such sentence per draft, in one of these shapes.
 INTRO_MONTH = (r"(?:january|february|march|april|may|june|july|august|september|october|november|december|"
@@ -1057,6 +1352,7 @@ INTRO_YEAR_RE = re.compile(r"\b(?:senior|junior|sophomore|freshman|student|new g
                            r"major in|20\d\d)\b")
 PROOF_VERB_RE = re.compile(r"\b(?:closed|built|ran|led|managed|grew|started|launched|sold|raised|worked|won|cut)\b")
 KIND_LABEL_RE = re.compile(r"[ \t]*\[(note|message|email|answer)\][ \t]*$", re.I)
+KIND_NAME_RE = re.compile(r"(?:^|[-_ ])(note|message|email|answer)$", re.I)  # a file name like 5-desmond-message
 I_FORMS = {"I", "I'm", "I've", "I'd", "I'll"}
 FILLER = {"i", "i'm", "a", "an", "the", "to", "and", "of", "in", "on", "for", "at", "is", "it", "you", "your", "my",
           "me", "we", "our", "that", "this", "with", "be", "was", "are", "so", "but", "or", "as", "about", "how",
@@ -1138,14 +1434,50 @@ def intro_index(sents):
     return next((i for i, s in enumerate(sents) if is_self_intro(s)), None)
 
 
-def ask_key(sentence):
-    """The first ASK_WORDS words of an ask, names masked, after 'would you have ... to' ('10 min to', 'ten
-    minutes this week to': every time ask starts that way, so it says nothing about variety). '' when the rest
-    is shorter than ASK_WORDS."""
+def ask_tokens(sentence):
+    """An ask's words, names masked, after 'would you have ... to' and 'tell me' ('10 min to tell me', 'ten
+    minutes this week to': the default ask starts that way, so it says nothing about variety)."""
     t = masked_tokens(sentence)
     if t[:3] == ["would", "you", "have"] and "to" in t[3:]:
         t = t[t.index("to", 3) + 1:]
+    if t[:2] == ["tell", "me"]:
+        t = t[2:]
+    return t
+
+
+def ask_key(sentence):
+    """The first ASK_WORDS words of an ask (ask_tokens), or '' when it is shorter than ASK_WORDS."""
+    t = ask_tokens(sentence)
     return " ".join(t[:ASK_WORDS]) if len(t) >= ASK_WORDS else ""
+
+
+def subject_key(subject):
+    """A subject's first word that is not 'the', 'your', 'a', 'an', 'our' or 'my' ('The Dayton pilot' -> 'dayton')."""
+    return next((w for w in re.findall(r"[\w'$%]+", subject.lower().replace("’", "'")) if w not in SUBJECT_FILLER), "")
+
+
+def is_applied_line(sentence):
+    low = sentence.lower().replace("’", "'")
+    return bool(APPLIED_RE.search(low) and FIRST_PERSON_RE.search(low))
+
+
+def is_claim(sentence):
+    low = sentence.lower().replace("’", "'")
+    return bool(FIRST_PERSON_RE.search(low) and CLAIM_VERB_RE.search(low))
+
+
+def reusable_lines(sents):
+    """(applied, skip) for the sentences before the ask: the index of the 'I applied' line (or None), and the indexes
+    a batch may repeat word for word: that line, one self-intro, and one first-person proof sentence that is not the
+    opening (a hook like 'I saw Acme launched a site' opens the message and still gets compared)."""
+    intro = intro_index(sents)
+    applied = next((k for k, s in enumerate(sents) if k != intro and is_applied_line(s)), None)
+    skip = {k for k in (intro, applied) if k is not None}
+    opening = next((k for k in range(len(sents)) if k != applied), None)
+    claim = next((k for k, s in enumerate(sents) if k not in skip and k != opening and is_claim(s)), None)
+    if claim is not None:
+        skip.add(claim)
+    return applied, skip
 
 
 def draft_kind(label, text, default):
@@ -1154,7 +1486,11 @@ def draft_kind(label, text, default):
     m = KIND_LABEL_RE.search(label or "")
     if m:
         return KIND_LABEL_RE.sub("", label), m.group(1).lower()
-    return label, ("email" if split_subject(text)[0] else default)
+    if split_subject(text)[0]:
+        return label, "email"
+    # a file name like 5-desmond-message sets the kind; a '=== Name, Company' label never does
+    m = None if "," in (label or "") else KIND_NAME_RE.search(re.sub(r"\.(?:md|txt)$", "", label or "", flags=re.I))
+    return label, (m.group(1).lower() if m else default)
 
 
 def draft_parts(text):
@@ -1168,61 +1504,97 @@ def draft_parts(text):
 
 
 def batch_findings(drafts):
-    """(errors, warnings) across drafts: the same ask, the same first sentence, the same opening words, the same
-    subject, more than half the asks or subjects starting the same way, and phrases of PHRASE_WORDS+ words that
-    appear in more than one draft (the self-intro sentence is left out of that one)."""
+    """(errors, warnings) across drafts: the same ask, the same opening sentence, the same opening words, the same
+    subject, more than half the asks or subjects starting the same way (BATCH_MIN+ drafts), and phrases of
+    PHRASE_WORDS+ words that appear in more than one draft. The lines a batch may repeat (reusable_lines) are left
+    out: the 'I applied' line is skipped when finding the opening, and all of them in the phrase check."""
     errors, warns = [], []
     parts = [draft_parts(t) for _, t in drafts]
+    info = [reusable_lines(p[1][:p[2]]) for p in parts]
 
     def who(ids):
         return ", ".join(f"{i + 1} ({drafts[i][0]})" for i in sorted(ids))
 
     def groups(keyf):
         g = {}
-        for i, p in enumerate(parts):
-            k = keyf(p)
+        for i in range(len(parts)):
+            k = keyf(i)
             if k:
                 g.setdefault(k, []).append(i)
         return [ids for ids in g.values() if len(ids) > 1]
 
-    same_ask = groups(lambda p: " ".join(masked_tokens(p[1][p[2]])) if p[1] else "")
+    def ask(i):
+        return parts[i][1][parts[i][2]] if parts[i][1] else ""
+
+    def opening(i):
+        """The first sentence before the ask that is not the 'I applied' line, or ''."""
+        pre = parts[i][1][:parts[i][2]]
+        return next((s for k, s in enumerate(pre) if k != info[i][0]), "")
+
+    same_ask = groups(lambda i: " ".join(masked_tokens(ask(i))))
     for ids in same_ask:
-        s = parts[ids[0]][1][parts[ids[0]][2]]
-        errors.append(f"same ask in drafts {who(ids)}: '{s[:70]}'. Each person gets their own question.")
-    for ids in groups(lambda p: ask_key(p[1][p[2]]) if p[1] else ""):
-        if 2 * len(ids) <= len(parts) or any(set(ids) <= set(g) for g in same_ask):
+        errors.append(f"same ask in drafts {who(ids)}: '{ask(ids[0])[:70]}'. Each person gets their own question.")
+    for ids in groups(lambda i: ask_key(ask(i))):
+        if len(parts) < BATCH_MIN or 2 * len(ids) <= len(parts) or any(set(ids) <= set(g) for g in same_ask):
             continue
-        words = ask_key(parts[ids[0]][1][parts[ids[0]][2]]).replace("_", "<name>")
-        warns.append(f"{len(ids)} of {len(parts)} asks start with '{words}' (drafts {who(ids)}). Ask each person "
-                     "their own question.")
+        words = ask_key(ask(ids[0])).replace("_", "<name>")
+        warns.append(Style(f"{len(ids)} of {len(parts)} asks start with '{words}' (drafts {who(ids)}). Ask each "
+                           "person their own question."))
     same_first = set()
-    for ids in groups(lambda p: " ".join(masked_tokens(p[1][0])) if p[1] and p[2] > 0 else ""):
+    for ids in groups(lambda i: " ".join(masked_tokens(opening(i)))):
         same_first |= set(ids)
-        errors.append(f"same first sentence in drafts {who(ids)}: '{parts[ids[0]][1][0][:70]}'. Write each opening "
+        errors.append(f"same first sentence in drafts {who(ids)}: '{opening(ids[0])[:70]}'. Write each opening "
                       "for that person.")
-    for ids in groups(lambda p: " ".join(masked_tokens(p[1][0])[:OPEN_WORDS])
-                      if p[1] and p[2] > 0 and len(masked_tokens(p[1][0])) >= OPEN_WORDS else ""):
+    for ids in groups(lambda i: " ".join(masked_tokens(opening(i))[:OPEN_WORDS])
+                      if len(masked_tokens(opening(i))) >= OPEN_WORDS else ""):
         if set(ids) <= same_first:
             continue
-        words = " ".join(masked_tokens(parts[ids[0]][1][0])[:OPEN_WORDS]).replace("_", "<name>")
-        warns.append(f"drafts {who(ids)} open with the same words '{words}'. Vary the opening move: a question, "
-                     "your reason for writing, a plain observation, a shared link.")
-    same_subject = groups(lambda p: " ".join(masked_tokens(p[0])) if p[0] else "")
+        words = " ".join(masked_tokens(opening(ids[0]))[:OPEN_WORDS]).replace("_", "<name>")
+        warns.append(Style(f"drafts {who(ids)} open with the same words '{words}'. Vary the opening move: a "
+                           "question, your reason for writing, a plain observation, a shared link."))
+    same_subject = groups(lambda i: " ".join(masked_tokens(parts[i][0])) if parts[i][0] else "")
     for ids in same_subject:
-        warns.append(f"same subject line in drafts {who(ids)}: '{parts[ids[0]][0]}'. Make each one about their thing.")
-    n_subjects = sum(1 for p in parts if masked_tokens(p[0]))
-    for ids in groups(lambda p: (masked_tokens(p[0]) or [""])[0]):
-        if 2 * len(ids) <= n_subjects or any(set(ids) <= set(g) for g in same_subject):
+        warns.append(Style(f"same subject line in drafts {who(ids)}: '{parts[ids[0]][0]}'. Make each one about their "
+                           "thing."))
+    n_subjects = sum(1 for p in parts if subject_key(p[0]))
+    for ids in groups(lambda i: subject_key(parts[i][0])):
+        if n_subjects < BATCH_MIN or 2 * len(ids) <= n_subjects or any(set(ids) <= set(g) for g in same_subject):
             continue
-        word = masked_tokens(parts[ids[0]][0])[0]
-        warns.append(f"{len(ids)} of {n_subjects} subjects start with '{word}' (drafts {who(ids)}). Start each one "
-                     "differently.")
-    # shared phrases: PHRASE_WORDS-word runs inside sentences before the ask, one self-intro per draft left out
+        warns.append(Style(f"{len(ids)} of {n_subjects} subjects start with '{subject_key(parts[ids[0]][0])}' "
+                           f"(drafts {who(ids)}). Start each one differently."))
+    # the reusable lines may repeat across companies, not between two people at one company (they compare notes):
+    # there any shared line is a must-fix WARN, the ask included (after its "would you have 10 min to tell me"),
+    # and the phrase check below does not repeat it
+    def lines_for_co(i):
+        pre = [masked_tokens(s) for s in parts[i][1][:parts[i][2]]]
+        return pre + ([ask_tokens(ask(i))] if parts[i][1] else [])
+
+    def who_co(label):
+        name, _, co = (label or "").partition(",")
+        return name.strip().casefold(), co.strip(), norm_company(co) or co.strip().casefold()
+    co_warns, co_lines = [], {}
+    for i in range(len(parts)):
+        for j in range(i + 1, len(parts)):
+            (ni, ci, ki), (nj, cj, kj) = who_co(drafts[i][0]), who_co(drafts[j][0])
+            if not ci or ki != kj or ni == nj or descriptors_clash(ci, cj):
+                continue  # different companies, or a note and an email to the same person
+            if any(i in g and j in g for g in same_ask):
+                continue  # the same ask word for word: already an error above
+            # any shared PHRASE_WORDS-word run counts here, so a line with a word added still matches
+            gj = {tuple(t[x:x + PHRASE_WORDS]) for t in lines_for_co(j) for x in range(len(t) - PHRASE_WORDS + 1)}
+            for t in lines_for_co(i):
+                hit = any(tuple(t[x:x + PHRASE_WORDS]) in gj and not all(w in FILLER for w in t[x:x + PHRASE_WORDS])
+                          for x in range(len(t) - PHRASE_WORDS + 1))
+                if not hit:
+                    continue
+                line = " ".join(t)
+                co_lines.setdefault(frozenset((i, j)), []).append(line)
+                co_warns.append(f"drafts {who([i, j])} go to two people at {ci} and share the line "
+                                f"'{line.replace('_', '<name>')[:60]}'. Two people at one company never get the same text.")
+    # shared phrases: PHRASE_WORDS-word runs inside sentences before the ask, the reusable lines left out
     toks = []
-    for p in parts:
-        pre = p[1][:p[2]]
-        skip = intro_index(pre)
-        toks.append([masked_tokens(s) for k, s in enumerate(pre) if k != skip])
+    for p, (_, skip) in zip(parts, info):
+        toks.append([masked_tokens(s) for k, s in enumerate(p[1][:p[2]]) if k not in skip])
     seen = {}
     for i, sents in enumerate(toks):
         for s in sents:
@@ -1249,14 +1621,17 @@ def batch_findings(drafts):
                 j = k + 1
     reported = []
     for phrase, ids in found:
-        if any(phrase in p and ids <= q for p, q in reported):
+        if any(phrase in p and ids <= q for p, q in reported) or \
+                any(phrase in x for key, lines in co_lines.items() if ids <= key for x in lines):
             continue
         reported.append((phrase, ids))
     for phrase, ids in reported[:10]:
-        warns.append(f"drafts {who(ids)} share the phrase '{phrase.replace('_', '<name>')}'. A shared line is a "
-                     "template; say it differently for each person.")
+        warns.append(Style(f"drafts {who(ids)} share the phrase '{phrase.replace('_', '<name>')}'. A shared line is "
+                           "a template; say it differently for each person."))
     if len(reported) > 10:
-        warns.append(f"...and {len(reported) - 10} more shared phrases. These drafts share a skeleton: rewrite them.")
+        warns.append(Style(f"...and {len(reported) - 10} more shared phrases. These drafts share a skeleton: "
+                           "rewrite them."))
+    warns += co_warns
     return errors, warns
 
 
@@ -1271,12 +1646,7 @@ def cmd_check(args):
     errors, warns, size = lint_text(text, args.kind, rows, args.allow or [], strict=args.strict)
     unit = LIMITS.get(args.kind, ("words",))[0]
     print(f"{args.kind}: {size} {unit}")
-    for e in errors:
-        print(f"ERROR {e}")
-    for w in warns:
-        print(f"WARN  {w}")
-    if not errors and not warns:
-        print("ok")
+    print_findings(errors, warns)
     sys.exit(1 if errors else 0)
 
 
@@ -1291,6 +1661,9 @@ def check_batch(args, rows):
         drafts[i] = (label, text)
         kinds.append(kind)
     print(f"# check --batch: {len(drafts)} drafts, kind {args.kind}, from {args.batch}")
+    if len(drafts) > 1 and not all("," in (label or "") for label, _ in drafts):
+        print("note: label each draft '=== Name, Company' (or '### 1. Name, Company') so the batch can tell when two "
+              "drafts go to people at one company; unlabeled drafts are only compared for shared text.")
     if len(drafts) == 1 and not os.path.isdir(args.batch):
         _, _, size = lint_text(drafts[0][1], kinds[0], rows)
         limit = note_limit() if kinds[0] == "note" else LIMITS.get(kinds[0], ("words", 160))[1]
@@ -1298,31 +1671,25 @@ def check_batch(args, rows):
             print(f"WARN  found one draft and it is over the {kinds[0]} limit ({size} "
                   f"{LIMITS.get(kinds[0], ('words',))[0]}). Split the drafts with '=== Name, Company' lines or "
                   "'### 1. Name, Company' headings.")
-    n_err = n_warn = 0
+    n_err = n_warn = n_style = 0
     for i, (label, text) in enumerate(drafts, 1):
         kind = kinds[i - 1]
         errors, warns, size = lint_text(text, kind, rows, args.allow or [], strict=args.strict)
         print(f"\n## {i}. {label}\n{kind}: {size} {LIMITS.get(kind, ('words',))[0]}")
-        for e in errors:
-            print(f"ERROR {e}")
-        for w in warns:
-            print(f"WARN  {w}")
-        if not errors and not warns:
-            print("ok")
+        print_findings(errors, warns)
         n_err += bool(errors)
-        n_warn += bool(warns)
+        n_warn += bool(must_fix(warns))
+        n_style += len(warns) > len(must_fix(warns))
     b_err, b_warn = batch_findings(drafts) if len(drafts) > 1 else ([], [])
     print("\n## Across the batch")
-    for e in b_err:
-        print(f"ERROR {e}")
-    for w in b_warn:
-        print(f"WARN  {w}")
+    print_findings(b_err, b_warn, ok_line="" if len(drafts) == 1 else
+                   "ok: nothing across the batch must be fixed." if b_warn else "ok: no shared opening, ask, subject or phrase.")
     if len(drafts) == 1:
         print("one draft: nothing to compare.")
-    elif not b_err and not b_warn:
-        print("ok: no shared opening, ask, subject or phrase.")
-    print(f"\n{len(drafts)} drafts: {n_err} with errors, {n_warn} with warnings. Batch: {len(b_err)} errors, "
-          f"{len(b_warn)} warnings.")
+    b_must = must_fix(b_warn)
+    print(f"\n{len(drafts)} drafts: {n_err} with errors, {n_warn} with must-fix warnings, {n_style} with style notes. "
+          f"Batch: {len(b_err)} errors, {len(b_must)} must-fix warnings, {len(b_warn) - len(b_must)} style notes. "
+          "WARN must be fixed; STYLE is your call (fix it or keep it and say why).")
     sys.exit(1 if n_err or b_err else 0)
 
 
@@ -2175,7 +2542,7 @@ def render_person_block(spec, rows, phase):
                 label = {"note": "LinkedIn connection note", "message": "LinkedIn message",
                          "email": "Email"}[kind]
                 lines += ["", f"**{label}** ({size} {unit}):", "", "> " + op[kind].replace("\n", "\n> ")]
-                for w in warns:
+                for w in must_fix(warns):
                     lines.append(f"- check: {w}")
     return "\n".join(lines)
 
@@ -2226,6 +2593,8 @@ def cmd_upsert_person(args):
             fm[k] = f"[[{spec[k]}]]" if k == "via" else spec[k]
     fm["source"] = spec["source"]
     fm["verify"] = bool(spec.get("verify"))
+    if spec.get("email") and spec.get("email_source") and not fm.get("email"):
+        fm["email"], fm["email_source"] = spec["email"], spec["email_source"]  # a sourced address; never overwritten
     for k in HUMAN_PERSON_KEYS:
         if not fm.get(k):
             fm[k] = spec.get(k) or ("drafted" if k == "outreach" and spec.get("opener") else
@@ -2405,8 +2774,8 @@ def cmd_mark(args):
     for flag in ("person", "outreach", "company", "status", "next_action", "proof", "variant"):
         if LINE_BREAK_RE.search(getattr(args, flag, None) or ""):
             die(f"--{flag.replace('_', '-')} must be one line.")
-    person_only = [f for f in ("outreach", "next_touch", "event", "channel", "accepted", "email", "replied_via",
-                               "proof", "tier", "variant") if getattr(args, f, None) not in (None, False)]
+    person_only = [f for f in ("outreach", "next_touch", "event", "channel", "accepted", "message", "email",
+                               "replied_via", "proof", "tier", "variant") if getattr(args, f, None) not in (None, False)]
     if person_only and not args.person:
         die(f"--{person_only[0].replace('_', '-')} records something about a person: add --person \"Name\".")
     if not args.person and not (args.company and args.status):
@@ -2424,29 +2793,51 @@ def cmd_mark(args):
         if args.outreach and args.outreach not in OUTREACH_STATUSES:
             die(f"outreach must be one of {OUTREACH_STATUSES}")
         prev = fm.get("outreach") or "not-contacted"
+        prev_met = str(fm.get("met_on") or "")
         if prev == "sent" and not fm.get("sent_on") and as_date(fm.get("last_contact")):
             fm["sent_on"] = str(fm["last_contact"])  # keep the first-touch date before last_contact moves
         if args.email == "sent" and not args.outreach and prev in ("not-contacted", "drafted"):
             args.outreach = "sent"  # the email was the first touch
             args.channel = args.channel or "email"
+        if args.message == "sent" and not args.outreach and prev in ("not-contacted", "drafted"):
+            args.outreach = "sent"  # a message to a 1st-degree connection was the first touch
+        if args.accepted and not args.outreach and prev in ("not-contacted", "drafted"):
+            args.outreach = "sent"  # they accepted a request (often a blank one): the request was the first touch
+            args.channel = args.channel or "note"
         if args.outreach == "sent" and args.channel == "email" and not args.email:
             args.email = "sent"  # a cold email is the first touch and the email at once: never ask for another
         new_round = args.outreach == "sent" and prev in ("replied", "meeting", "dormant", "closed")
         if new_round:
-            # a new round of outreach: the old round's dates and variant move to earlier_rounds
-            old_round = ", ".join(f"{k} {fm[k]}" for k in ("sent_on", "replied_on", "email_on", "dormant_on",
-                                                           "variant") if fm.get(k))
-            for k in ("sent_on", "accepted_on", "email_drafted", "email_on", "replied_on", "replied_via",
-                      "dormant_on", "variant"):
+            # a new round of outreach: every date of the old round, and its variant, moves to earlier_rounds
+            old_round = ", ".join(f"{k} {fm[k]}" for k in ROUND_FIELDS if fm.get(k))
+            for k in ROUND_FIELDS:
                 fm.pop(k, None)
             if old_round:
                 fm["earlier_rounds"] = "; ".join(x for x in (str(fm.get("earlier_rounds") or ""), old_round) if x)
+        met_d = as_date(fm.get("met_on"))
+        thanked_old = bool(met_d) and any(d and d >= met_d for d in (as_date(fm.get("thanked_on")),
+                                                                     as_date(fm.get("email_on")), as_date(fm.get("message_on"))))
+        if args.outreach == "meeting" and met_d and thanked_old and args.event != "interview":
+            met = f"met_on {fm.pop('met_on')}"  # a new call is booked: the earlier, thanked call is history
+            fm["earlier_rounds"] = "; ".join(x for x in (str(fm.get("earlier_rounds") or ""), met) if x)
         if args.outreach:
             fm["outreach"] = args.outreach
             if args.outreach in ("sent", "replied", "meeting"):
                 fm["last_contact"] = day
+            if args.outreach == "dormant" and not fm.get("dormant_on"):
+                fm["dormant_on"] = day
+            if args.outreach == "closed" and not fm.get("closed_on"):
+                fm["closed_on"] = day  # the day a hold on their colleagues lifts
         if args.outreach == "sent" and not fm.get("sent_on"):
             fm["sent_on"] = day
+        reply_now = bool(args.replied_via) or args.outreach == "replied"
+        if reply_now and prev in ("dormant", "closed") and fm.get("replied_on"):
+            # they went quiet and came back: the old reply belongs to the old round
+            old_reply = ", ".join(f"{k} {fm.pop(k)}" for k in ("replied_on", "replied_via") if fm.get(k))
+            fm["earlier_rounds"] = "; ".join(x for x in (str(fm.get("earlier_rounds") or ""), old_reply) if x)
+        if reply_now:
+            fm["last_reply_on"] = day  # the latest reply, for `brief` and for telling a reply check from a wait date
+            fm["last_contact"] = day
         if args.outreach in ("replied", "meeting") and not fm.get("replied_on"):
             fm["replied_on"] = day
         if args.channel:
@@ -2456,12 +2847,36 @@ def cmd_mark(args):
             fm["replied_on"] = fm.get("replied_on") or day
         if args.accepted:
             fm["accepted_on"] = day
-        if args.replied_via and fm.get("outreach") in ("sent", "drafted", "not-contacted", "dormant"):
+        if args.replied_via and fm.get("outreach") in ("sent", "drafted", "not-contacted", "dormant", "closed"):
             fm["outreach"] = "replied"
             fm["last_contact"] = day
-        if fm.get("outreach") in ("replied", "meeting") and fm.get("dormant_on"):
-            # a reply after `stale --apply`: the person is back, and the dormant date belongs to the old round
-            dormant = f"dormant_on {fm.pop('dormant_on')}"
+        if args.event == "interview" and not prev_met and f"met_on {day}" in str(fm.get("earlier_rounds") or ""):
+            print(f"the call on {day} is already recorded in earlier_rounds: nothing changed for it.")
+            args.event = None
+        if args.event == "interview" and prev in ENDED and as_date(prev_met) == as_date(day):
+            print(f"the call on {day} is already recorded on this {prev} thread: nothing changed for it.")
+            args.event = None
+        if args.event == "interview" and prev_met and not thanked_old and as_date(day) > as_date(prev_met):
+            ov_now, by_now = touch_override(old)
+            if ov_now and by_now == "user" and as_date(prev_met) < ov_now <= as_date(day):
+                # a later call after the next one was booked (rules.md 2.3): the first call is history, and the
+                # one thank-you after this call covers both
+                met = f"met_on {fm.pop('met_on')} (no thank-you logged)"
+                fm["earlier_rounds"] = "; ".join(x for x in (str(fm.get("earlier_rounds") or ""), met) if x)
+                prev_met = ""
+        if args.event == "interview":
+            # a new call only when none is on the note (booking the next one with --outreach meeting moves the
+            # old met_on to earlier_rounds); logging it again corrects its date and keeps its thank-you
+            if not prev_met and not (as_date(fm.get("thanked_on")) and as_date(fm.get("thanked_on")) >= as_date(day)):
+                fm.pop("thanked_on", None)
+            fm["met_on"] = day  # the call happened: the loop shows the thank-you, then a check-in
+            fm["last_contact"] = day
+            if fm.get("outreach") != "meeting" and args.outreach != "closed":
+                fm["outreach"] = "meeting"
+                fm["replied_on"] = fm.get("replied_on") or day
+        if fm.get("outreach") in ("replied", "meeting") and (fm.get("dormant_on") or fm.get("closed_on")):
+            # a reply after `stale --apply` or a close: the person is back, and that date belongs to the old round
+            dormant = ", ".join(f"{k} {fm.pop(k)}" for k in ("dormant_on", "closed_on") if fm.get(k))
             fm["earlier_rounds"] = "; ".join(x for x in (str(fm.get("earlier_rounds") or ""), dormant) if x)
         if args.proof:
             fm["proof"] = args.proof
@@ -2472,31 +2887,59 @@ def cmd_mark(args):
                 print(f"variant {fm['variant']} kept: --variant tags the first-touch send of a round.")
             else:
                 fm["variant"] = args.variant
+        after_reply = prev in ("replied", "meeting") and fm.get("outreach") in ("replied", "meeting") and \
+            (args.email in ("sent", "followup") or args.message == "sent")
         if args.email == "drafted":
             fm["email_drafted"] = day
+        elif after_reply:
+            # a reply in their thread (a thank-you after the call): the cold round's email and message dates stay
+            fm["last_contact"] = day
+            met = as_date(fm.get("met_on"))
+            if met and as_date(day) >= met:
+                fm["thanked_on"] = day
         elif args.email == "sent":
             fm["email_on"] = day
             fm["last_contact"] = day
-        reply_logged = bool(args.replied_via) or args.outreach == "replied"  # a meeting keeps its own date
+        elif args.email == "followup":
+            fm["email_followup_on"] = day
+            fm["last_contact"] = day
+        if args.message == "sent" and not after_reply:
+            fm["message_on"] = day
+            fm["last_contact"] = day
+        reply_logged = bool(args.replied_via) or args.outreach == "replied"
+        pname = os.path.splitext(os.path.basename(path))[0]  # the note's own name, whatever case --person used
         if args.next_touch:
-            fm["next_touch"] = args.next_touch
-            rep = as_date(fm.get("replied_on"))
+            fm["next_touch"], fm["next_touch_by"] = args.next_touch, "user"
+            rep = last_reply(fm)
             if rep and as_date(args.next_touch) < rep:
                 print(f"WARN  next touch is before the reply date ({rep.isoformat()}); pass --date <reply day> if "
                       "the reply came earlier.")
-        elif args.event:
-            fm["next_touch"] = cadence_date(args.event, day)
-        elif reply_logged:
-            # never earlier: a date the user set ("after the holidays") outlives the 7-day check
-            new, cur = cadence_date("replied", day), as_date(fm.get("next_touch"))
-            if not cur or cur < as_date(new):
-                fm["next_touch"] = new
-        elif args.email == "sent":
-            fm["next_touch"] = cadence_date("email-sent", day)
-        elif args.outreach == "sent":
-            fm["next_touch"] = cadence_date("note-sent", day)
-        elif args.accepted:
-            fm["next_touch"] = cadence_date("note-accepted", day)
+        else:
+            ov, by = touch_override(fm)
+            # a date is served when its moment came: a new round; a new call (the booked date was for it, whether
+            # it was held early or late; the same call logged again keeps a check-in set after it); a reply after
+            # the date passed (it restarts the 7-day check)
+            served = ov and (new_round or (args.event == "interview" and not prev_met) or ov < max(as_date(day), TODAY)
+                             or (reply_logged and fm.get("outreach") in ("replied", "meeting") and ov <= as_date(day))
+                             or (fm.get("outreach") == "replied" and (args.email in ("sent", "followup")
+                                                                       or args.message == "sent")
+                                 and ov <= as_date(day)))  # the nudge on the date set for them
+            if served:  # the date came (the booked call happened, a new reply restarts the clock, a new round)
+                fm.pop("next_touch", None)
+                fm.pop("next_touch_by", None)
+            elif ov and not fm.get("next_touch_by"):
+                fm["next_touch_by"] = by  # an older note's own date: say so, so no later mark replaces it
+            if not touch_override(fm)[0]:
+                # the cadence's date: the same rule loop, due and brief use (person_step), written for reading
+                me = dict(fm, _name=pname, _path=path, _career="")
+                comps = load_companies(root)
+                others = [q for q in load_people(root) if os.path.realpath(q["_path"]) != os.path.realpath(path)]
+                r = person_step(me, pipeline_context(comps, others + [me]))
+                if r and r["due"]:
+                    fm["next_touch"], fm["next_touch_by"] = r["due"].isoformat(), "cadence"
+                elif "next_touch" in fm:
+                    fm.pop("next_touch", None)  # no step with a date (closed, a call with no date, a live loop)
+                    fm.pop("next_touch_by", None)
         fm["updated"] = TODAY.isoformat()
         changed = {k: v for k, v in fm.items() if k not in old or old[k] != v}
         why = update_note(path, changed, [k for k in old if k not in fm], create=True)
@@ -2505,10 +2948,35 @@ def cmd_mark(args):
         print(f"marked {rel}: outreach {fm.get('outreach')}, last_contact "
               f"{fm.get('last_contact','')}, next_touch {fm.get('next_touch','')}")
         company = args.company or company_name(fm.get("company", ""))
-        if args.outreach == "sent" and company and os.path.exists(company_path(root, company)) and not args.status:
-            args.status = "contacted"
+        met = args.event == "interview"
+        # a call date logged with --next-touch on a booked call (no call held yet) moves the company's "Call with"
+        call_date = fm.get("next_touch") if fm.get("next_touch_by") == "user" else ""
+        logs_call_date = bool(args.next_touch) and fm.get("outreach") == "meeting" and not fm.get("met_on")
+        if (args.outreach in ("sent", "meeting") or met or logs_call_date) and company \
+                and os.path.exists(company_path(root, company)) and not args.status:
+            args.status = "contacted" if args.outreach == "sent" else "talking"  # a call, booked or held, is live
             args.company = company
             args.only_if_earlier = True
+            if args.next_action is None and args.next_date is None:
+                cfm = parse_frontmatter(split_frontmatter(read_raw(company_path(root, company)) or "")[0] or "")
+                cur_action = str(cfm.get("next_action") or "")
+                call_with = f"Call with {pname}"
+                if args.outreach == "meeting" and not met and cur_action.startswith("Follow up on the "):
+                    args.next_action = call_with  # replaces the one `applied` set
+                    args.next_date = call_date
+                elif (args.outreach == "meeting" or logs_call_date) and not met and \
+                        cur_action.casefold() == call_with.casefold():
+                    args.next_date = call_date  # the call moved (or its date is logged now): its date follows
+                elif met and cur_action.casefold() == call_with.casefold():
+                    args.next_action, args.next_date = "", ""  # the call happened: the person's loop has the rest
+        if args.outreach in ("closed", "dormant") and company and not args.status \
+                and os.path.exists(company_path(root, company)):
+            cpath = company_path(root, company)
+            cfm = parse_frontmatter(split_frontmatter(read_raw(cpath) or "")[0] or "")
+            if str(cfm.get("next_action") or "").casefold() == f"Call with {pname}".casefold():
+                why = update_note(cpath, {"next_action": "", "next_date": "", "updated": TODAY.isoformat()}, [])
+                print(f"left the company note alone: {why}" if why else
+                      f"cleared 'Call with {pname}' on {os.path.relpath(cpath, root)}: the thread is {args.outreach}")
     if args.company and args.status:
         path = company_path(root, args.company)
         if not os.path.exists(path):
@@ -2522,9 +2990,11 @@ def cmd_mark(args):
         if args.status not in COMPANY_STATUSES:
             die(f"status must be one of {COMPANY_STATUSES}")
         cur = fm.get("status") or "research"
-        if getattr(args, "only_if_earlier", False) and cur not in ("research", "reach-out"):
+        keep_status = getattr(args, "only_if_earlier", False) and \
+            STATUS_RANK.get(cur, len(STATUS_RANK)) >= STATUS_RANK[args.status]
+        if keep_status and args.next_action is None and args.next_date is None:
             return
-        changed = {"status": args.status, "updated": TODAY.isoformat()}
+        changed = {"updated": TODAY.isoformat()} if keep_status else {"status": args.status, "updated": TODAY.isoformat()}
         if args.next_action is not None:
             changed["next_action"] = args.next_action
         if args.next_date is not None:
@@ -2534,10 +3004,11 @@ def cmd_mark(args):
             log = (get_block(body, "log") or "").rstrip() + f"\n- {day}: status {cur} -> {args.status}"
             return set_block(body, "log", log.strip()) or body
 
-        why = update_note(path, changed, create=True, body_fn=add_log)
+        why = update_note(path, changed, create=True, body_fn=None if keep_status else add_log)
         if why:
             die(f"left {rel} alone: {why}. Fix that key by hand, then mark again.")
-        print(f"marked {rel}: status {cur} -> {args.status}")
+        print(f"marked {rel}: " + (f"status {cur} (kept), next action updated" if keep_status else
+                                   f"status {cur} -> {args.status}"))
 
 
 # ---------------------------------------------------------------- applications, due, tracker import
@@ -2648,47 +3119,32 @@ def cmd_applied(args):
           f"{moved}; follow up on {follow}")
 
 
+LOOP_FLAGS = ("EMAIL DUE", "NOTE FIRST", "MESSAGE DUE", "FOLLOW-UP DUE", "THANK-YOU DUE")
+
+
 def collect_due(comps, people, days):
-    """Company next_date, person next_touch and application follow-ups due on or before today + days."""
+    """Everything dated on or before today + days, from pipeline(): each person's step (once, on loop's date),
+    each company's own dates and applications, and anyone with no step but a date the user set."""
     cutoff = TODAY + dt.timedelta(days=days)
-    items = []
-    for c in comps:
-        if c.get("status") in ("closed", "parked"):
-            continue
-        nd = as_date(c.get("next_date"))
-        if nd:
-            items.append({"date": nd, "kind": "company", "name": c["_name"], "company": c["_name"],
-                          "what": c.get("next_action") or "next action"})
-        for a in ([] if c.get("status") in ("interviewing", "offer") else c.get("_apps", [])):
-            # once a loop is live, "follow up on the application" and "find a human" are noise
-            fu, applied = as_date(a.get("follow_up_on")), as_date(a.get("applied"))
-            if fu and fu != nd:
-                items.append({"date": fu, "kind": "application", "name": c["_name"], "company": c["_name"],
-                              "what": f"{a['role']} (applied {a['applied']}): {CADENCE['application'][1]}"})
-            if applied and not a.get("referral") and not c.get("_people"):
-                items.append({"date": applied + dt.timedelta(days=CADENCE["applied-no-human"][0]),
-                              "kind": "application", "name": c["_name"], "company": c["_name"],
-                              "what": f"{a['role']}: {CADENCE['applied-no-human'][1]}"})
-    for p in people:
-        o = p.get("outreach") or "not-contacted"
-        if o in ("closed", "dormant"):
-            continue
-        nt = next_touch(p)
-        if not nt and o == "sent" and as_date(p.get("last_contact")):
-            nt = as_date(cadence_date("note-sent", as_date(p.get("last_contact"))))
-        if nt:
-            what = (MEETING_STEP if o == "meeting" else CADENCE["replied"][1] if is_replied(p)
-                    else f"follow up (outreach {o}, last contact {p.get('last_contact') or '-'})")
-            items.append({"date": nt, "kind": "person", "name": p["_name"], "company": person_company(p),
-                          "what": what})
-    by_key = companies_by_key(comps)
-    for r in loop_rows(comps, people):
-        if r["flag"] not in ("EMAIL DUE", "NOTE FIRST") or not r["due"]:  # APPLIED COLD is an application item
-            continue
-        if (company_for(r["company"], by_key) or {}).get("status") in ("interviewing", "offer"):
-            continue  # the loop is live: no cold follow-up email or first note now
-        items.append({"date": r["due"], "kind": "loop", "name": r["person"], "company": r["company"],
-                      "what": f"{r['flag']}: {r['step']}"})
+    rows, items = pipeline(comps, people)
+    in_rows = set()
+    for r in rows:
+        if not r.get("path"):
+            continue  # company rows: their items came from company_items
+        in_rows.add(os.path.realpath(r["path"]))
+        if r["step"] in ENDED or not r["due"]:
+            continue  # no date: a hold with no end, a live interview loop, or a thread waiting on a check-in date
+        items.append({"date": r["due"], "kind": "person", "name": r["person"], "company": r["company"],
+                      "what": (f"{r['flag']}: " if r["flag"] else "") + r["step"], "keep": r.get("keep", False)})
+    for p in people:  # someone with no step (drafted, no application) but a date the user set
+        ov, _ = touch_override(p)
+        if ov and os.path.realpath(p.get("_path") or "") not in in_rows and (p.get("outreach") or "") not in ENDED:
+            items.append({"date": ov, "kind": "person", "name": p["_name"], "company": person_company(p),
+                          "what": f"the date set for them (outreach {p.get('outreach') or 'not-contacted'})"})
+    # a company's "Call with X" on the day X's own row shows the same call: list it once, on the person
+    person_days = {(i["name"].casefold(), i["date"]) for i in items if i["kind"] == "person"}
+    items = [i for i in items if not (i["kind"] == "company" and i["what"].casefold().startswith("call with ")
+                                      and (i["what"][10:].strip().casefold(), i["date"]) in person_days)]
     items = [i for i in items if i["date"] <= cutoff]
     items.sort(key=lambda i: (i["date"], i["kind"], i["name"]))
     return items
@@ -2696,7 +3152,8 @@ def collect_due(comps, people, days):
 
 def format_due(i):
     late = (TODAY - i["date"]).days
-    when = f"{late} days overdue" if late > 0 else ("today" if late == 0 else f"in {-late} days")
+    when = (f"{late} day{'s' * (late != 1)} overdue" if late > 0 else
+            "today" if late == 0 else f"in {-late} day{'s' * (late != -1)}")
     return f"- {i['date'].isoformat()} ({when}) | {i['kind']} | {i['name']} | {i['what']}"
 
 
@@ -2723,9 +3180,19 @@ def company_for(name, by_key):
     if not group:
         return None
     if len(group) == 1:
-        return group[0]
+        return None if descriptors_clash(name, group[0]["_name"]) else group[0]
     want = unicodedata.normalize("NFC", company_name(name)).casefold()
     return next((c for c in group if unicodedata.normalize("NFC", c["_name"]).casefold() == want), None)
+
+
+def company_identity(p, by_key):
+    """Which company a person is at, for holds and coverage: the company note it resolves to, else the exact name
+    (case and spacing ignored, suffixes kept, so Nova Labs and Nova Systems stay apart), else None."""
+    c = company_for(person_company(p), by_key)
+    if c:
+        return ("note", c["_name"])
+    name = " ".join(unicodedata.normalize("NFC", company_name(person_company(p) or "")).split()).casefold()
+    return ("name", name) if name else None
 
 
 def is_live(c):
@@ -2753,7 +3220,7 @@ def fold_due(items, comps, people):
         fold = False
         if (TODAY - i["date"]).days > STALE_DAYS:
             c = company_for(i.get("company"), by_key)
-            if i["kind"] == "person":
+            if i["kind"] == "person" and not i.get("keep"):
                 p = by_person.get(i["name"]) or {}
                 fold = p.get("outreach") == "sent" and not is_replied(p) and not is_held(c)
             elif i["kind"] == "company":
@@ -2827,9 +3294,10 @@ def cmd_brief(args):
         print("- none")
     print("\n## Replied: keep warm")
     rep_people = [p for p in people if keeps_warm(p)]
-    rep_people.sort(key=lambda p: (next_touch(p) or dt.date.max, p["_name"]))
+    row_due = {os.path.realpath(r["path"]): r["due"] for r in loop_rows(comps, people) if r.get("path")}
+    rep_people.sort(key=lambda p: (row_due.get(os.path.realpath(p["_path"])) or dt.date.max, p["_name"]))
     for p in rep_people[:args.limit]:
-        nt = next_touch(p)
+        nt = row_due.get(os.path.realpath(p["_path"]))
         print(f"- {p['_name']} ({person_company(p) or '?'}), {p.get('outreach')}, last contact "
               f"{p.get('last_contact') or '-'}" + (f", next touch {nt.isoformat()}" if nt else ""))
     if len(rep_people) > args.limit:
@@ -2837,6 +3305,13 @@ def cmd_brief(args):
     if not rep_people:
         print("- none")
     print(f"\n## Do next (due within {args.days} days, ranked)")
+    fresh = [p for p in people if p.get("outreach") in ("replied", "meeting") and as_date(p.get("last_reply_on") or
+             p.get("replied_on")) and 0 <= (TODAY - last_reply(p)).days <= 1]
+    for p in sorted(fresh, key=lambda p: p["_name"]):
+        ov, rep_on = touch_override(p)[0], last_reply(p)
+        then = f"then check back on {ov.isoformat()}, the date set" if ov and ov > rep_on else "then book the call"
+        print(f"- {rep_on.isoformat()} | reply | {p['_name']} | {person_company(p) or '?'} replied: answer now in one or "
+              f"two short lines, {then}")
     keep, stale = fold_due(collect_due(comps, people, args.days), comps, people)
     ranked = rank_due(keep, comps, people)
     for i in ranked[:args.limit]:
@@ -2859,29 +3334,35 @@ DORMANT_DAYS = 21
 
 
 def last_touch(p):
-    ds = [as_date(p.get(k)) for k in ("last_contact", "sent_on", "email_on", "accepted_on", "replied_on")]
+    ds = [as_date(p.get(k)) for k in ("last_contact", "sent_on", "email_on", "email_followup_on", "message_on",
+                                      "accepted_on", "replied_on")]
     ds = [d for d in ds if d]
     return max(ds) if ds else None
 
 
 def stale_people(comps, people, days=DORMANT_DAYS):
     """People with outreach sent, no reply and no touch in `days` days. Held back: anyone who replied (a
-    replied_on date counts), anyone at a company that is applied, talking, interviewing or has an offer, a
-    `focus: true` company, anyone with no dated touch, and anyone whose next_touch is today or later (a date
-    they gave you counts: respect their timeline)."""
+    replied_on date counts), anyone at a company that is talking, interviewing or has an offer, a `focus: true`
+    company, anyone with no dated touch, and anyone whose next_touch is today or later (a date they gave you
+    counts: respect their timeline). At an applied company a person's own thread can end; the application stays
+    on the company note."""
     by_key = companies_by_key(comps)
     cut = TODAY - dt.timedelta(days=days)
+    ctx = pipeline_context(comps, people)
     out = []
     for p in people:
         if p.get("outreach") != "sent" or is_replied(p):
             continue
+        open_, future, lifted = holders_for(p, ctx)
+        if open_ or future or (lifted and (TODAY - lifted).days < days):
+            continue  # held for a colleague, or the hold lifted too recently to call the thread stale
         lt = last_touch(p)
         if not lt or lt > cut:
             continue
-        if is_held(company_for(person_company(p), by_key)):
+        if is_live(company_for(person_company(p), by_key)):
             continue
-        nt = as_date(p.get("next_touch"))
-        if nt and nt >= TODAY:
+        r = person_step(p, ctx)
+        if r and r["due"] and r["due"] >= TODAY:
             continue
         out.append((p, lt))
     return sorted(out, key=lambda x: (x[1], x[0]["_name"]))
@@ -2916,6 +3397,13 @@ def cmd_stale(args):
     root = vault_root(args)
     comps, people = load_companies(root), load_people(root)
     rows = stale_people(comps, people, args.days)
+    if args.person:
+        want = {os.path.realpath(find_person_note(root, n) or die(f"no person note named {n}.")) for n in args.person}
+        listed = {os.path.realpath(p["_path"]) for p, _ in rows}
+        for n in args.person:
+            if os.path.realpath(find_person_note(root, n)) not in listed:
+                print(f"- {n}: not stale (a reply, a hold, a live company, or a touch or date in the last {args.days} days)")
+        rows = [(p, lt) for p, lt in rows if os.path.realpath(p["_path"]) in want]
     verb = "to mark dormant" if args.apply else "would mark dormant (dry run; --apply to write)"
     print(f"# {len(rows)} people {verb}: outreach sent, no reply, no touch in {args.days}+ days")
     for p, lt in rows:
@@ -3088,26 +3576,18 @@ def cmd_reach(args):
 # ---------------------------------------------------------------- the apply loop: touch, apply, email, measure
 
 LIVE_OUTREACH = ("sent", "replied", "meeting", "dormant", "closed")
-MEETING_STEP = "meeting booked: prep, then the thank-you the same day (log --event interview)"
+MEETING_STEP = ("meeting booked: prep for the call (log its date with --next-touch); after it, --event interview "
+                "for the thank-you")
 
 
 def is_replied(p):
     return (p.get("outreach") or "") in ("replied", "meeting") or bool(as_date(p.get("replied_on")))
 
 
-def next_touch(p):
-    """The person's next_touch date. For someone who replied, a follow-up date set for the cold nudge is spent:
-    a date before replied_on, or one that equals the note-sent date from sent_on or the email-sent date from
-    email_on, becomes replied_on plus the `replied` row (so they stay on the list, on the right day)."""
-    nt, rep = as_date(p.get("next_touch")), as_date(p.get("replied_on"))
-    if not (nt and rep):
-        return nt
-    later = rep + dt.timedelta(days=CADENCE["replied"][0])
-    if nt < rep:
-        return later
-    nudges = {as_date(cadence_date(ev, d)) for ev, d in (("note-sent", as_date(p.get("sent_on"))),
-                                                          ("email-sent", as_date(p.get("email_on")))) if d}
-    return later if nt in nudges else nt
+def last_reply(p):
+    """The latest reply date: last_reply_on (set on every logged reply), else replied_on."""
+    ds = [d for d in (as_date(p.get("last_reply_on")), as_date(p.get("replied_on"))) if d]
+    return max(ds) if ds else None
 
 
 def first_touch_date(p):
@@ -3139,8 +3619,22 @@ def sent_text(p):
         return re.sub(r"^> ?", "", m.group(1), flags=re.M).strip() if m else ""
 
     note, msg, email = draft("LinkedIn connection note"), draft("LinkedIn message"), draft("Email")
+    if p.get("replied_via") == "email" and email:
+        return email  # the reply came to the email: that is the draft that worked
     first = {"note": note, "email": email}.get(p.get("channel") or "", "")
     return first or msg or note or email
+
+
+def all_drafts(p):
+    """The saved drafts that went out (the note on a note touch, the message once message_on is set, the email
+    once email_on is set), for the proof: a note has no room for one, so the email's proof often counts."""
+    blk = p.get("_career") or ""
+    went = {"LinkedIn connection note": p.get("channel") in ("note", None, ""),
+            "LinkedIn message": bool(as_date(p.get("message_on"))) or p.get("channel") == "inmail",
+            "Email": bool(as_date(p.get("email_on"))) or p.get("replied_via") == "email"}
+    return "\n".join(re.sub(r"^> ?", "", m.group(2), flags=re.M) for m in
+                     re.finditer(r"\*\*(LinkedIn connection note|LinkedIn message|Email)\*\*[^\n]*\n\n((?:> ?[^\n]*(?:\n|$))+)", blk)
+                     if went.get(m.group(1)))
 
 
 def infer_proof(text):
@@ -3167,86 +3661,328 @@ def infer_style(text):
     return "observation"
 
 
+def infer_ask(text):
+    """The ask of a sent draft: 'call' (a time ask, 'Would you have 10 min to ...'), 'question' (ends on another
+    question), 'none' (no closing question) or 'unknown' (no saved draft)."""
+    if not (text or "").strip():
+        return "unknown"
+    _, sents, ask_i = draft_parts(text)
+    last = (sents[ask_i] if sents else "").lower().replace("’", "'")
+    if not last.endswith("?"):
+        return "none"
+    return "call" if re.search(TIME_WORD, last) else "question"
+
+
 def person_company(p):
     return company_name(p.get("company"))
 
 
-def loop_rows(comps, people):
-    """One row per contacted person (plus drafted people at companies with an application), and one per
-    application with no contacted person. Each row carries the next step and the date it is due."""
+# Every date an older `mark` wrote on its own, as (cadence event, the field it counted from), plus the 7-day
+# cadence before 12/6. A note with no next_touch_by whose next_touch is one of these is the cadence's date.
+LEGACY_TOUCH = [("note-sent", "sent_on"), ("email-sent", "email_on"), ("accepted-emailed", "email_on"),
+                ("note-accepted", "accepted_on"), ("message-sent", "message_on"), ("email-sent", "email_on"),
+                ("email-followup", "email_followup_on"), ("replied", "replied_on"), ("replied", "last_reply_on"),
+                ("interview", "met_on")]
+LEGACY_TOUCH_DAYS = {"sent_on": 7, "email_on": 7, "replied_on": 7, "last_reply_on": 7, "accepted_on": 1,
+                     "met_on": 0, "last_contact": 7}  # last_contact + 7: the old 7-day check after a later reply
+
+
+def touch_override(p):
+    """A follow-up date that beats the cadence: (date, by), where by is 'user' (--next-touch) or 'event:<name>'
+    (--event). (None, '') when next_touch is the cadence's own date (next_touch_by: cadence) or missing. A note
+    written before next_touch_by existed: a date the old cadence wrote (sent_on, email_on or the reply plus 7,
+    the accept plus 1, or a date before the reply) is the cadence's; any other date counts as the user's."""
+    nt = as_date(p.get("next_touch"))
+    if not nt:
+        return None, ""
+    by = str(p.get("next_touch_by") or "")
+    if by == "user" or by.startswith("event:"):
+        return nt, "user"  # an old --event reminder is a date the user set: shown, never lost
+    if by:
+        return None, ""
+    rep = last_reply(p)
+    if rep and nt < rep:
+        return None, ""
+    legacy = {d + dt.timedelta(days=n) for f, n in LEGACY_TOUCH_DAYS.items() for d in [as_date(p.get(f))] if d}
+    legacy |= {due_after(d, ev) for ev, f in LEGACY_TOUCH for d in [as_date(p.get(f))] if d}
+    legacy |= {d + dt.timedelta(days=CADENCE[ev][0]) for ev, f in LEGACY_TOUCH for d in [as_date(p.get(f))] if d}
+    return (None, "") if nt in legacy else (nt, "user")
+
+
+ENDED = ("dormant", "closed")
+ACTIVE_CONTACT = ("sent", "replied", "meeting")
+
+
+def talker_hold(p):
+    """How a person who replied holds their colleagues' cold steps (rules.md 2.7): ("open", None) while their thread
+    is active with no date, ("wait", date) until a date they asked to wait for, ("lifted", day) from the day it
+    ended (closed, dormant, the date they asked for, or HOLD_QUIET_DAYS with no touch), or None (never held)."""
+    if not is_replied(p):
+        if "replied_on" in str(p.get("earlier_rounds") or ""):
+            return ("lifted", first_touch_date(p))  # they replied in an earlier round; a new round ended that hold
+        return None
+    o = p.get("outreach") or ""
+    lt = last_touch(p)
+    if o in ENDED:
+        return ("lifted", as_date(p.get("closed_on")) or as_date(p.get("dormant_on")) or lt or TODAY)
+    ov, by = touch_override(p)
+    wait = ov if (o == "replied" and ov and by == "user") else None
+    if wait and wait > TODAY:
+        return ("wait", wait)
+    if wait:
+        return ("lifted", wait)
+    quiet = lt + dt.timedelta(days=HOLD_QUIET_DAYS) if lt else None
+    if quiet and quiet <= TODAY and not (ov and ov >= TODAY):  # a date ahead keeps the thread active
+        return ("lifted", max(quiet, ov) if ov else quiet)
+    return ("open", None)
+
+
+def pipeline_context(comps, people):
+    """The one view of every company that loop, due, brief, stale and mark read (rules.md sections 2 and 3): who is
+    staged there (an open person note: not dormant or closed), who is contacted (an ended thread counts), the latest
+    email or reply that covers an application, who holds the others (talker_hold), and when each person first went
+    out."""
     by_key = companies_by_key(comps)
-    live_states = LIVE_OUTREACH
-    live_cos = {norm_company(person_company(p)) for p in people if (p.get("outreach") or "") in live_states}
-    rows, contacted_cos = [], set()
+    ctx = {"by_key": by_key, "staged": set(), "contacted": set(), "covered": {}, "talkers": {}, "first": {}}
     for p in people:
-        o = p.get("outreach") or "not-contacted"
-        c = company_for(person_company(p), by_key)
-        apps = [a for a in (c or {}).get("_apps", []) if as_date(a.get("applied"))]
-        app = max(apps, key=lambda a: a["applied"]) if apps else None
-        live = o in live_states
-        # a drafted person counts only when nobody at the company has been contacted yet
-        if not live and not (app and o in ("drafted", "not-contacted")
-                             and norm_company(person_company(p)) not in live_cos):
+        k = company_identity(p, by_key)
+        if not k:
             continue
+        mine = os.path.realpath(p.get("_path") or "")
+        h = talker_hold(p)
+        if h:
+            ctx["talkers"].setdefault(k, []).append((p["_name"], h, mine))
         sent = first_touch_date(p)
-        replied = is_replied(p)
-        email_on = as_date(p.get("email_on"))
-        applied = as_date(app["applied"]) if app else None
-        step, due, flag = "", None, ""
-        if o in ("dormant", "closed"):
-            step = o
-        elif o == "meeting":
-            step, due = MEETING_STEP, next_touch(p)
-        elif replied:
-            due = next_touch(p)
-            step = ("replied: answer now; on the due date, check a call got booked" if due
-                    else "replied: answer now and book the call")
-        elif not live:
-            step, due, flag = f"applied {app['applied']}: send the LinkedIn note first", TODAY, "NOTE FIRST"
+        if sent:
+            ctx["first"].setdefault(k, []).append((sent, p["_name"], mine))
+        o = p.get("outreach") or "not-contacted"
+        if o in ACTIVE_CONTACT or (o in ENDED and (sent or last_touch(p))):
+            ctx["contacted"].add(k)  # someone there was written to, even if that thread has ended (rules.md 2.5)
+        if o in ENDED:
+            continue
+        ctx["staged"].add(k)
+        ds = [d for d in (as_date(p.get("email_on")), as_date(p.get("email_followup_on")), as_date(p.get("replied_on")),
+                          last_reply(p)) if d]
+        if ds:
+            ctx["covered"][k] = max([ctx["covered"].get(k) or ds[0]] + ds)
+    return ctx
+
+
+def holders_for(p, ctx):
+    """The colleagues holding this person's cold steps: (open names, (latest future wait, name) or None, the latest
+    day a hold lifted or None)."""
+    mine = os.path.realpath(p.get("_path") or "")
+    hs = [(n, h) for n, h, path in ctx["talkers"].get(company_identity(p, ctx["by_key"]), []) if path != mine]
+    open_ = [n for n, (kind, _) in hs if kind == "open"]
+    future = max(((d, n) for n, (kind, d) in hs if kind == "wait"), default=None)
+    lifted = max((d for n, (kind, d) in hs if kind == "lifted" and d), default=None)
+    return open_, future, lifted
+
+
+def person_step(p, ctx):
+    """The one rule for a person's next step and its date (rules.md section 2). `mark` writes this date as
+    next_touch, and `loop`, `due`, `brief` and `stale` read it, so they never disagree. None for someone with no
+    step to show (drafted with no application, or at a closed or parked company)."""
+    by_key = ctx["by_key"]
+    o = p.get("outreach") or "not-contacted"
+    c = company_for(person_company(p), by_key)
+    k = company_identity(p, by_key)
+    live = o in LIVE_OUTREACH
+    if c and c.get("status") in ("closed", "parked") and not live:
+        return None
+    apps = [a for a in (c or {}).get("_apps", []) if as_date(a.get("applied"))]
+    app = max(apps, key=lambda a: a["applied"]) if apps else None
+    if not live and not (app and o in ("drafted", "not-contacted") and k not in ctx["contacted"]):
+        return None
+    sent = first_touch_date(p)
+    replied = is_replied(p)
+    email_on = as_date(p.get("email_on"))
+    followup_on = as_date(p.get("email_followup_on"))
+    message_on = as_date(p.get("message_on"))
+    accepted_on = as_date(p.get("accepted_on"))
+    linkedin_first = p.get("channel") not in ("text", "intro", "email")
+    applied = as_date(app["applied"]) if app else None
+    role = f" naming {app['role']}" if app else ""
+    ov, by = touch_override(p)
+    step, due, base, names_role = "", None, "", False
+    if o in ENDED:
+        step = o
+    elif o == "meeting":
+        met = as_date(p.get("met_on"))
+        thanked_days = [d for d in (as_date(p.get("thanked_on")), email_on, message_on) if d and met and d >= met]
+        if met and not thanked_days:
+            step, due, base = ("call held {}: send the thank-you today, then set a check-in (--next-touch) or close "
+                               "the thread (--outreach closed)".format(met), met, "THANK-YOU DUE")
+        elif met and ov and ov > met:
+            step, due = f"after the call on {met}: check in", ov
+        elif met:
+            step = f"after the call on {met}: thank-you sent; set a check-in (--next-touch) or close it"
+            due = due_after(max(thanked_days), "replied")
+        else:
+            # a call with no date logged: check a week after the reply that a date got set
+            since = last_reply(p) or last_touch(p)
+            step, due = MEETING_STEP, ov or (due_after(since, "replied") if since else None)
+    elif replied:
+        rep = last_reply(p)
+        if ov:
+            step, due = f"replied {rep or '-'}: check back on {ov}, the date set for them (respect their timeline)", ov
+        else:
+            due = due_after(rep, "replied") if rep else None
+            # the one nudge: a touch on or after the check day (a touch before it is the answer to their reply)
+            # (a touch after a reply moves only last_contact; the cold round's dates stay)
+            nudge = max((d for d in (message_on, email_on, followup_on, as_date(p.get("last_contact")))
+                         if d and due and d >= due), default=None)
+            if nudge:
+                due = due_after(nudge, "nudged")
+                step = (f"replied {rep}: nudged {nudge}, no answer yet; on {due} set a date (--next-touch) or close the "
+                        "thread (--outreach closed), no more nudges")
+            else:
+                step = (f"replied {rep or '-'}: answer now if you have not; on {due} check a call got booked"
+                        if due and due > TODAY
+                        else f"replied {rep or '-'}: check a call got booked; if not, one nudge in the thread")
+    elif not live:
+        step, due, base = f"applied {app['applied']}: send the LinkedIn note first", ov or send_day(applied), "NOTE FIRST"
+        if ov:
+            step += " (on the date you set)"
+    else:
+        if followup_on:
+            mine = os.path.realpath(p.get("_path") or "")
+            others = sorted((d, n) for d, n, path in ctx["first"].get(k, []) if path != mine)
+            if others and sent and others[0][0] <= sent:
+                step = (f"follow-up sent {followup_on}: no reply after the follow-up: let it go (you already wrote "
+                        f"{others[0][1]} first; the company's cold path ends here)")
+            elif others:
+                step = f"follow-up sent {followup_on}: no reply after the follow-up: let it go ({others[0][1]} is the second person)"
+            else:
+                step = f"follow-up sent {followup_on}: {CADENCE['email-followup'][1]}"
+            due = due_after(followup_on, "email-followup")
+        elif email_on and accepted_on and not message_on and linkedin_first:
+            step = f"email sent {email_on}, accepted {accepted_on}: {CADENCE['accepted-emailed'][1]}"
+            due, base = max(due_after(email_on, "accepted-emailed"), due_after(accepted_on, "note-accepted")), "MESSAGE DUE"
         elif email_on:
             step = f"email sent {email_on}: {CADENCE['email-sent'][1]}"
-            due = email_on + dt.timedelta(days=CADENCE["email-sent"][0])
+            due, base = due_after(email_on, "email-sent"), "FOLLOW-UP DUE"
+            if message_on and message_on > email_on:  # the message came after the email: give it its week
+                due = max(due, due_after(message_on, "message-sent"))
+        elif message_on:
+            step = f"message sent {message_on}: {CADENCE['message-sent'][1]}{role}"
+            due, base, names_role = due_after(message_on, "message-sent"), "EMAIL DUE", bool(role)
+        elif accepted_on and linkedin_first:
+            step = (f"accepted {accepted_on}: send the LinkedIn message{role}; the email waits a week (or send the "
+                    "email first, either order works)")
+            due, base = due_after(accepted_on, "note-accepted"), "MESSAGE DUE"
         elif p.get("channel") in ("text", "intro"):
             step = f"reached by {p['channel']}: follow up the same way, not with a cold email"
-            due = as_date(p.get("next_touch"))
-        elif applied and sent:
-            due = max(applied, sent) + dt.timedelta(days=CADENCE["applied-email"][0])
-            step = f"email naming {app['role']}"
-            flag = "EMAIL DUE" if due <= TODAY else ""
         elif sent:
-            due = sent + dt.timedelta(days=CADENCE["applied-email"][0])
-            step = "no application: apply if a role fits, else the day-3 email"
-        if c and c.get("status") in ("interviewing", "offer") and live and not replied \
-                and o not in ("dormant", "closed"):
-            step, due, flag = f"{c['status']}: the loop is live, no cold follow-up", None, ""
-        if c:
-            contacted_cos.add(c["_name"])
-        rows.append({"person": p["_name"], "company": person_company(p), "channel": p.get("channel") or "",
-                     "sent": sent, "accepted": as_date(p.get("accepted_on")),
-                     "applied": f"{app['role']} {app['applied']} ({app.get('resume') or '-'})" if app else "",
-                     "email": email_on or (f"drafted {p.get('email_drafted')}" if p.get("email_drafted") else ""),
-                     "replied": as_date(p.get("replied_on")) or (o if replied else ""),
-                     "step": step, "due": due, "flag": flag})
-    for c in comps:
-        if c["_name"] in contacted_cos or c.get("status") in ("closed", "parked"):
-            continue
-        seen_roles = set()
-        for a in c.get("_apps", []):
-            d = as_date(a.get("applied"))
-            role_key = (a.get("role") or "").strip().lower()
-            if not d or role_key in seen_roles:  # one row per role, not per location
-                continue
-            seen_roles.add(role_key)
-            who = a.get("referral") or ""
-            rows.append({"person": who or "(nobody)", "company": c["_name"], "channel": "referral" if who else "",
+            due = due_after(max(applied, sent) if applied else sent, "applied-email" if applied else "note-sent")
+            step = ("no accept or reply: send the pair's email" + role
+                    + ("" if p.get("email") else " once you have a sourced address (cc.py reach), or an InMail or "
+                                                 "Open Profile message"))
+            base, names_role = "EMAIL DUE", bool(role)
+        if ov:  # a date the user set beats the cadence's date for the same step
+            step, due = f"{step} (on the date you set)", ov
+    if c and c.get("status") in ("interviewing", "offer") and not replied and o not in ENDED:
+        step, due, base = f"{c['status']}: the loop is live, no cold follow-up", None, ""
+        if ov:  # a date the user set stands: a live loop suppresses the cadence's dates only (rules.md 2.6)
+            step, due = f"{step}; check in on the date you set", ov
+    elif ov and not replied and o not in ENDED:
+        pass  # a date the user set stands: holds suppress the cadence's dates only
+    elif live and not replied and o not in ENDED:
+        open_, future, lifted = holders_for(p, ctx)
+        if open_:
+            step, due, base = f"hold: {open_[0]} at this company is talking to you; no cold follow-up here for now", None, ""
+        elif future:
+            step, due, base = f"hold until {future[0]}: {future[1]} at this company is talking to you", send_day(future[0]), ""
+        elif lifted and due and due < lifted:
+            due = send_day(lifted)  # the hold lifted: the step comes due from that day, not weeks overdue
+    flag = base if (base and due and due <= TODAY) else ""
+    return {"person": p["_name"], "path": p.get("_path"), "company": person_company(p),
+            "channel": p.get("channel") or "", "sent": sent, "accepted": accepted_on,
+            "applied": f"{app['role']} {app['applied']} ({app.get('resume') or '-'})" if app else "",
+            "email": email_on or (f"drafted {p.get('email_drafted')}" if p.get("email_drafted") else ""),
+            "replied": as_date(p.get("replied_on")) or (o if replied else ""),
+            "step": step, "due": due, "flag": flag, "_co": c["_name"] if c else None,
+            # never folded into the stale line (rules.md section 5): set here, never read back from the wording
+            "keep": flag in ("MESSAGE DUE", "THANK-YOU DUE", "NOTE FIRST") or (flag == "EMAIL DUE" and names_role)}
+
+
+def latest_apps(c):
+    """The company's applications, one per role (its latest filing), newest first."""
+    seen, out = set(), []
+    for a in sorted(c.get("_apps", []), key=lambda a: str(a.get("applied") or ""), reverse=True):
+        key = (a.get("role") or "").strip().lower()
+        if key not in seen and as_date(a.get("applied")):
+            seen.add(key)
+            out.append(a)
+    return out
+
+
+def company_items(c, ctx):
+    """(loop rows, due items) for one company's own dates and applications, from one place (rules.md section 3).
+    An interviewing or offer company shows no application item; the follow-up `applied` wrote as next_date is
+    the application's item, not a second company item; one "find a person" per company."""
+    k = ("note", c["_name"])
+    if c.get("status") in ("closed", "parked"):
+        return [], []
+    rows, items = [], []
+    apps = latest_apps(c)
+    nd, action = as_date(c.get("next_date")), str(c.get("next_action") or "")
+    app_followups = {as_date(a.get("follow_up_on")) for a in apps}
+    if nd and not (nd in app_followups and action.startswith("Follow up on the ")):
+        items.append({"date": nd, "kind": "company", "name": c["_name"], "company": c["_name"],
+                      "what": action or "next action"})
+    if c.get("status") in ("interviewing", "offer"):
+        return rows, items
+    cov = ctx["covered"].get(k)
+    for a in apps:
+        fu, applied = as_date(a.get("follow_up_on")), as_date(a.get("applied"))
+        if fu and not (cov and cov >= applied):
+            items.append({"date": fu, "kind": "application", "name": c["_name"], "company": c["_name"],
+                          "what": f"{a['role']} (applied {a['applied']}): {CADENCE['application'][1]}"})
+    if k in ctx["staged"] or c.get("status") in LIVE_STATUSES:
+        return rows, items  # someone is staged, or the company is already talking to the user
+    cold = [a for a in apps if not a.get("referral")]
+    for a in apps:
+        if a.get("referral"):
+            rows.append({"person": a["referral"], "path": None, "company": c["_name"], "channel": "referral",
                          "sent": None, "accepted": None,
-                         "applied": f"{a['role']} {a['applied']} ({a.get('resume') or '-'})",
-                         "email": "", "replied": "",
-                         "step": "referral: thank them, tell them it is in" if who else CADENCE["applied-no-human"][1],
-                         "due": d + dt.timedelta(days=CADENCE["applied-no-human"][0]) if not who else None,
-                         "flag": "" if who else "APPLIED COLD"})
+                         "applied": f"{a['role']} {a['applied']} ({a.get('resume') or '-'})", "email": "",
+                         "replied": "", "step": "referral: thank them, tell them it is in", "due": None, "flag": "",
+                         "_co": c["_name"]})
+    if cold:
+        due = due_after(min(as_date(a["applied"]) for a in cold), "applied-no-human")
+        roles = "; ".join(f"{a['role']} {a['applied']} ({a.get('resume') or '-'})" for a in cold)
+        named = c.get("_people") or []
+        step = CADENCE["applied-no-human"][1] + (f" (named on the company note: {', '.join(named[:3])})" if named else "")
+        rows.append({"person": "(nobody)", "path": None, "company": c["_name"], "channel": "", "sent": None,
+                     "accepted": None, "applied": roles, "email": "", "replied": "",
+                     "step": step, "due": due,
+                     "flag": "APPLIED COLD" if due <= TODAY else "", "_co": c["_name"]})
+        items.append({"date": due, "kind": "application", "name": c["_name"], "company": c["_name"],
+                      "what": f"{', '.join(a['role'] for a in cold)}: {step}"})
+    return rows, items
+
+
+def pipeline(comps, people):
+    """(loop rows, due items) for everything: one row per person with a step (person_step), plus each company's
+    own rows and items (company_items). Every list reads this, so they agree."""
+    ctx = pipeline_context(comps, people)
+    rows, items = [], []
+    for p in people:
+        r = person_step(p, ctx)
+        if r:
+            rows.append(r)
+    for c in comps:
+        crows, citems = company_items(c, ctx)
+        rows += crows
+        items += citems
     rows.sort(key=lambda r: (r["due"] or dt.date.max, r["company"], r["person"]))
-    return rows
+    return rows, items
+
+
+def loop_rows(comps, people):
+    """One row per person with a step and one per company application with nobody staged (pipeline)."""
+    return pipeline(comps, people)[0]
 
 
 def cmd_loop(args):
@@ -3263,7 +3999,9 @@ def cmd_loop(args):
     print(f"# Apply Loop, {TODAY.isoformat()}: {len(rows)} rows "
           f"({sum(1 for r in rows if r['flag'] == 'EMAIL DUE')} emails due, "
           f"{sum(1 for r in rows if r['flag'] == 'NOTE FIRST')} notes to send first, "
-          f"{sum(1 for r in rows if r['flag'] == 'APPLIED COLD')} applied cold)")
+          f"{sum(1 for r in rows if r['flag'] == 'APPLIED COLD')} applied cold, "
+          f"{sum(1 for r in rows if r['flag'] == 'MESSAGE DUE')} messages due, "
+          f"{sum(1 for r in rows if r['flag'] == 'FOLLOW-UP DUE')} follow-ups due)")
     print("| Person | Company | Channel | Sent | Applied | Email | Replied | Next step | Due | Flag |")
     print("|---|---|---|---|---|---|---|---|---|---|")
     for r in rows:
@@ -3299,8 +4037,9 @@ def cmd_metrics(args):
         sent.append({"name": p["_name"], "co": norm_company(person_company(p)), "sent": d, "replied": replied,
                      "replied_on": as_date(p.get("replied_on")), "via": p.get("replied_via") or "",
                      "channel": p.get("channel") or "unknown", "accepted": bool(as_date(p.get("accepted_on"))),
-                     "email": bool(as_date(p.get("email_on"))), "proof": p.get("proof") or infer_proof(text),
-                     "style": infer_style(text), "kind": p.get("kind") or "unknown",
+                     "email": bool(as_date(p.get("email_on"))),
+                     "proof": p.get("proof") or (lambda t: t if t != "none" else infer_proof(all_drafts(p)))(infer_proof(text)),
+                     "style": infer_style(text), "ask": infer_ask(text), "kind": p.get("kind") or "unknown",
                      "warm": p.get("warm") or "unknown", "tier": str(p.get("tier") or "unset"),
                      "variant": str(p.get("variant") or "unset"),
                      "week": (d - dt.timedelta(days=d.weekday())).isoformat() if d else "undated"})
@@ -3339,6 +4078,7 @@ def cmd_metrics(args):
                        ("channel", "first-touch channel"), ("kind", "person kind"), ("warm", "warm path"),
                        ("tier", "tier"), ("proof", "proof point"),
                        ("style", "opening move (guessed from the sent draft)"),
+                       ("ask", "ask type (guessed from the sent draft: call or question)"),
                        ("variant", "variant (change one thing at a time)")):
         groups = {}
         for s in sent:
@@ -3520,6 +4260,21 @@ def cmd_doctor(args):
     elif not any(f"[{sect}] {key}" in (example or []) for sect, key in HOME_KEYS):  # else a todo line is above
         out(f"ok  home region: {HOME_NAME}, target share {round(HOME_SHARE * 100)}% of every shortlist")
     out(f"ok  LinkedIn note limit: {note_limit()} characters")
+    raw_ask = ((CFG or {}).get("writing") or {}).get("cold_ask")
+    ask = str("call" if raw_ask is None else raw_ask).strip().lower()
+    if ask not in COLD_ASKS:
+        out(f"todo cold ask: [writing] cold_ask is '{raw_ask}'; use \"call\" or \"question\" (read as call for now)")
+    elif ask == "call":
+        out("ok  cold ask: call ('Would you have 10 min to <tell me X>?'; the handoff offers a question ending to swap in)")
+    else:
+        out("ok  cold ask: question (cold notes and emails end on one question about their thing; the handoff offers "
+            "the 10 min ask to swap in)")
+    stale_advice = [w for w in ("how the team hires", "Name the open req")
+                    if any(w in str(ph.get("advice") or "") for ph in (CFG or {}).get("phases") or [])]
+    if stale_advice:
+        out(f"todo phase advice: a [[phases]] advice line still says '{stale_advice[0]}'; copy the advice lines from "
+            "config.example.toml (ask about their work, a call they made or their path; the application ask is for "
+            "a role you applied to)")
     for prot in CFG["paths"].get("protected") or []:
         out(f"ok  protected (never edited): {prot}")
     if os.path.isdir(vp(root, "companies")):
@@ -3628,10 +4383,11 @@ def main():
                    help="any number not on a usable Fact Sheet row is an ERROR (resume bullets, form answers, essays)")
     s.add_argument("--batch", metavar="PATH",
                    help="a folder of drafts (one per .md or .txt file) or one file split by lines starting '===': "
-                        "checks each draft, then flags a shared opening, ask, subject or phrase across them")
+                        "checks each draft, then flags a shared opening, ask, subject or phrase across them (WARN: must fix, "
+                        "STYLE: a judgment call)")
     s.set_defaults(fn=cmd_check)
     s = sub.add_parser("jobs"); s.add_argument("--company", required=True); s.add_argument("--careers-url")
-    s.add_argument("--ats", help="greenhouse:<slug> | lever:<slug> | ashby:<slug>")
+    s.add_argument("--ats", help="greenhouse:<slug> | lever:<slug> | ashby:<slug> | bamboohr:<slug>")
     s.add_argument("--days", type=int, default=60); s.add_argument("--all", action="store_true")
     s.add_argument("--include-senior", action="store_true", help="also show senior, director and head-of roles")
     s.add_argument("--describe", help="print the full text of the posting whose URL or title contains this")
@@ -3646,7 +4402,7 @@ def main():
     s.add_argument("--only", help="comma list of companies")
     s.add_argument("--loose", action="store_true", help="keep talent, legal, launch and other non-business ops titles")
     s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_sweep)
-    s = sub.add_parser("questions", help="application questions for one Greenhouse or Lever posting")
+    s = sub.add_parser("questions", help="application questions for one Greenhouse, Lever, Ashby or BambooHR posting")
     s.add_argument("--ats", required=True, help="greenhouse:<slug> | lever:<slug> | ashby:<slug> | bamboohr:<slug>"); s.add_argument("--id", required=True)
     s.set_defaults(fn=cmd_questions)
     s = sub.add_parser("warm"); s.add_argument("--company", required=True); s.add_argument("--json", action="store_true"); s.set_defaults(fn=cmd_warm)
@@ -3661,11 +4417,14 @@ def main():
     s.add_argument("--person"); s.add_argument("--outreach"); s.add_argument("--next-touch")
     s.add_argument("--company"); s.add_argument("--status"); s.add_argument("--next-action")
     s.add_argument("--next-date"); s.add_argument("--date", help="YYYY-MM-DD, default today")
-    s.add_argument("--event", choices=list(CADENCE),
-                   help="set next_touch from the cadence table (default for --outreach sent: note-sent, 7 days)")
+    s.add_argument("--event", choices=EVENTS,
+                   help="interview: the call happened (met_on); the thank-you is due that day. For any other "
+                        "reminder, set your own date with --next-touch")
     s.add_argument("--channel", choices=CHANNELS, help="first-touch channel")
     s.add_argument("--accepted", action="store_true", help="the connection request was accepted (accepted_on)")
-    s.add_argument("--email", choices=["drafted", "sent"], help="the follow-up email was drafted or sent")
+    s.add_argument("--message", choices=["sent"], help="the LinkedIn message after an accept was sent (message_on)")
+    s.add_argument("--email", choices=["drafted", "sent", "followup"],
+                   help="the email was drafted or sent, or its one follow-up in the same thread was sent")
     s.add_argument("--replied-via", choices=REPLY_VIA, help="where the reply came (also sets outreach replied)")
     s.add_argument("--proof", help="proof-point tag used (a [[proofs]] tag in the config; else inferred)")
     s.add_argument("--tier", type=int, choices=[1, 2, 3], help="send-list tier")
@@ -3687,6 +4446,7 @@ def main():
     s.set_defaults(fn=cmd_brief)
     s = sub.add_parser("stale", help="people with no reply and no touch in N days: list, or --apply to mark dormant")
     s.add_argument("--days", type=int, default=DORMANT_DAYS); s.add_argument("--apply", action="store_true")
+    s.add_argument("--person", action="append", help="only this person (repeatable); else everyone listed")
     s.set_defaults(fn=cmd_stale)
     s = sub.add_parser("reach", help="fill email and linkedin_degree on People notes from Data/reach.tsv and "
                                      "Connections.csv (dry run unless --apply)")
